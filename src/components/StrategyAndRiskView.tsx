@@ -327,6 +327,12 @@ export const RiskAndCapitalView: React.FC<RiskAndCapitalViewProps> = ({
             <Calculator className="w-4 h-4 text-slate-400" />
           </div>
 
+          {!account.exnessBridgeConnected && (
+            <div className="p-2.5 rounded bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-900/50 text-[11px] text-amber-800 dark:text-amber-300">
+              Exness Bridge is disconnected: calculator previews nominal spec math only. Live demo order sizing is blocked until Exness symbol, bid/ask, tick value, and lot steps are verified.
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
             <label className="space-y-1">
               <span className="text-slate-600 dark:text-slate-400">Instrument</span>
@@ -523,6 +529,7 @@ export const RiskAndCapitalView: React.FC<RiskAndCapitalViewProps> = ({
 
 interface InstrumentsViewProps {
   instruments: InstrumentSpec[];
+  account?: BrokerAccount;
   onUpdateInstrument: (
     id: string,
     payload: {
@@ -542,8 +549,8 @@ interface InstrumentsViewProps {
 }
 
 const CHECKLIST_LABELS: { key: keyof ValidationChecklist; label: string }[] = [
-  { key: 'brokerSymbolVerified', label: 'Broker symbol exists & tradable' },
-  { key: 'contractSpecsKnown', label: 'Contract size, lot step & tick value known' },
+  { key: 'brokerSymbolVerified', label: 'Chart/watchlist symbol mapping & trading scope checked' },
+  { key: 'contractSpecsKnown', label: 'Reference contract size, lot step & tick parameters recorded' },
   { key: 'sessionsAndSpreadsKnown', label: 'Trading sessions, holidays & spreads known' },
   { key: 'marketDataAndVolumeIdentified', label: 'Market data complete & volume basis identified' },
   { key: 'strategyTimeframeConfigured', label: 'Strategy timeframes & risk limits configured' },
@@ -552,6 +559,7 @@ const CHECKLIST_LABELS: { key: keyof ValidationChecklist; label: string }[] = [
 
 export const InstrumentsView: React.FC<InstrumentsViewProps> = ({
   instruments,
+  account,
   onUpdateInstrument,
   onAddInstrument,
 }) => {
@@ -727,6 +735,9 @@ export const InstrumentsView: React.FC<InstrumentsViewProps> = ({
             )}
 
             <div className="space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                Chart Observation & Strategy Checklist
+              </div>
               {CHECKLIST_LABELS.map((item) => {
                 const checked = selected.checklist[item.key];
                 return (
@@ -746,6 +757,38 @@ export const InstrumentsView: React.FC<InstrumentsViewProps> = ({
                 );
               })}
             </div>
+
+            {selected.exnessValidation && (
+              <div className="p-3 rounded-md bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div className="flex items-center justify-between font-mono text-[11px]">
+                  <span className="font-semibold text-slate-800 dark:text-slate-200">
+                    Exness Broker Spec Verification
+                  </span>
+                  <span
+                    className={
+                      selected.exnessValidation.verified && account?.exnessBridgeConnected
+                        ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                        : 'text-red-600 dark:text-red-400 font-semibold'
+                    }
+                  >
+                    {selected.exnessValidation.verified && account?.exnessBridgeConnected
+                      ? 'BROKER VALIDATED'
+                      : 'UNVERIFIED / BRIDGE DISCONNECTED'}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                  {selected.exnessValidation.note}
+                </div>
+                <div className="grid grid-cols-2 gap-1 font-mono text-[10px] text-slate-500 pt-1">
+                  <span>Symbol: {selected.exnessValidation.brokerSymbolChecked ? 'OK' : 'PENDING'}</span>
+                  <span>Bid/Ask: {selected.exnessValidation.bidAskChecked ? 'OK' : 'PENDING'}</span>
+                  <span>Contract: {selected.exnessValidation.contractSpecsChecked ? 'OK' : 'PENDING'}</span>
+                  <span>Tick Size/Val: {selected.exnessValidation.tickSizeChecked && selected.exnessValidation.tickValueChecked ? 'OK' : 'PENDING'}</span>
+                  <span>Vol Step: {selected.exnessValidation.volumeStepChecked ? 'OK' : 'PENDING'}</span>
+                  <span>Env Checked: {selected.exnessValidation.environmentChecked ? 'OK' : 'PENDING'}</span>
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
               {(['Active', 'Paused', 'Disabled'] as const).map((st) => (

@@ -1,12 +1,22 @@
 import { EventEmitter } from 'events';
 import { WebSocket } from 'ws';
+import {
+  OANDA_INSTRUMENT_MAP,
+  oandaClient,
+  type OandaStreamPriceEvent,
+} from './oandaClient.ts';
 import type {
   CandleBar,
+  CandleReconciliationResult,
   FeedStatus,
   FeedTelemetry,
+  FeedThresholds,
   InstrumentSpec,
   MarketTick,
+  QuoteSnapshot,
   Timeframe,
+  TradeSnapshot,
+  VolumeSourceType,
 } from '../src/types/cabnexa.ts';
 
 export const TIMEFRAME_SECONDS: Record<Timeframe, number> = {
@@ -29,6 +39,7 @@ const BINANCE_INTERVAL: Record<Timeframe, string> = {
 
 export interface SourceMapping {
   sourceSymbol: string;
+  proxyDisplayLabel: string;
   sourceName: string;
   volumeBasis: string;
   decimals: number;
@@ -37,26 +48,30 @@ export interface SourceMapping {
 export const SOURCE_SYMBOL_MAP: Record<string, SourceMapping> = {
   'GOLD/USD': {
     sourceSymbol: 'PAXGUSDT',
-    sourceName: 'Binance Spot Public Stream (PAXGUSDT Gold Proxy · Non-Exness)',
-    volumeBasis: 'Exchange Trade Volume (PAXGUSDT Proxy)',
+    proxyDisplayLabel: 'PAXGUSDT — GOLD PROXY',
+    sourceName: 'PAXGUSDT — GOLD PROXY (Binance Spot · PROXY DATA — NOT BROKER DATA)',
+    volumeBasis: 'Exchange Trade Volume (PAXGUSDT — GOLD PROXY)',
     decimals: 2,
   },
   'EUR/USD': {
     sourceSymbol: 'EURUSDT',
-    sourceName: 'Binance Spot Public Stream (EURUSDT Proxy · Non-Exness)',
-    volumeBasis: 'Exchange Trade Volume (EURUSDT Proxy)',
+    proxyDisplayLabel: 'EURUSDT — EUR PROXY',
+    sourceName: 'EURUSDT — EUR PROXY (Binance Spot · PROXY DATA — NOT BROKER DATA)',
+    volumeBasis: 'Exchange Trade Volume (EURUSDT — EUR PROXY)',
     decimals: 5,
   },
   BitcoinUSD: {
     sourceSymbol: 'BTCUSDT',
-    sourceName: 'Binance Spot Public Stream (BTCUSDT · Non-Exness)',
-    volumeBasis: 'Exchange Trade Volume (BTCUSDT)',
+    proxyDisplayLabel: 'BTCUSDT — CRYPTO PROXY',
+    sourceName: 'BTCUSDT — CRYPTO PROXY (Binance Spot · PROXY DATA — NOT BROKER DATA)',
+    volumeBasis: 'Exchange Trade Volume (BTCUSDT — CRYPTO PROXY)',
     decimals: 2,
   },
   EthereumUSD: {
     sourceSymbol: 'ETHUSDT',
-    sourceName: 'Binance Spot Public Stream (ETHUSDT · Non-Exness)',
-    volumeBasis: 'Exchange Trade Volume (ETHUSDT)',
+    proxyDisplayLabel: 'ETHUSDT — CRYPTO PROXY',
+    sourceName: 'ETHUSDT — CRYPTO PROXY (Binance Spot · PROXY DATA — NOT BROKER DATA)',
+    volumeBasis: 'Exchange Trade Volume (ETHUSDT — CRYPTO PROXY)',
     decimals: 2,
   },
 };
@@ -69,8 +84,53 @@ export const PRICE_SEEDS: Record<string, { decimals: number }> = {
   TECUSD: { decimals: 1 },
 };
 
-export const STALE_DELAYED_MS = 5000;
-export const STALE_DISCONNECTED_MS = 20000;
+let runtimeThresholds: FeedThresholds = {
+  freshMs: Math.max(200, Number(process.env.FEED_FRESH_THRESHOLD_MS || 1000) || 1000),
+  delayedMs: Math.max(500, Number(process.env.FEED_DELAYED_THRESHOLD_MS || 3000) || 3000),
+  staleMs: Math.max(500, Number(process.env.FEED_DELAYED_THRESHOLD_MS || 3000) || 3000),
+  disconnectMs: Math.max(3000, Number(process.env.FEED_HEARTBEAT_TIMEOUT_MS || 12000) || 12000),
+};
+
+export function setFeedThresholds(next: Partial<FeedThresholds>): FeedThresholds {
+  const freshMs =
+    typeof next.freshMs === 'number' && Number.isFinite(next.freshMs) && next.freshMs >= 200
+      ? Math.round(next.freshMs)
+      : runtimeThresholds.freshMs;
+  const rawDelayed =
+    typeof next.delayedMs === 'number' && Number.isFinite(next.delayedMs)
+      ? Math.round(next.delayedMs)
+      : runtimeThresholds.delayedMs;
+  const delayedMs = Math.max(freshMs + 100, rawDelayed);
+  const rawDisconnect =
+    typeof next.disconnectMs === 'number' && Number.isFinite(next.disconnectMs)
+      ? Math.round(next.disconnectMs)
+      : runtimeThresholds.disconnectMs;
+  const disconnectMs = Math.max(delayedMs + 1000, rawDisconnect);
+
+  runtimeThresholds = {
+    freshMs,
+    delayedMs,
+    staleMs: delayedMs,
+    disconnectMs,
+  };
+  return { ...runtimeThresholds };
+}
+
+export function getFeedThresholds(): FeedThresholds {
+  return { ...runtimeThresholds };
+}
+
+export function getFreshThresholdMs(): number {
+  return runtimeThresholds.freshMs;
+}
+
+export function getDelayedThresholdMs(): number {
+  return runtimeThresholds.delayedMs;
+}
+
+export function getHeartbeatTimeoutMs(): number {
+  return runtimeThresholds.disconnectMs;
+}
 
 export function roundTo(val: number, decimals: number): number {
   const factor = Math.pow(10, decimals);
@@ -89,87 +149,583 @@ export function isChecklistComplete(inst: InstrumentSpec): boolean {
   );
 }
 
+/**
+ * Pure validation helper for incoming market events (tested in automated regression suite).
+ */
+export function validateIncomingMarketEvent(params: {
+  expectedSymbol: string;
+  incomingSymbol: string;
+  eventType: MarketTick['eventType'];
+  price?: number;
+  bid?: number;
+  ask?: number;
+  tradeQty?: number;
+  sourceTimestampMs: number | null;
+  serverReceiptMs: number;
+  lastAcceptedSourceTsMs: number | null;
+  eventUniqueId?: number | null;
+  lastAcceptedUniqueId?: number | null;
+}): { ok: true } | { ok: false; reason: 'SYMBOL_MISMATCH' | 'INVALID_PAYLOAD' | 'DUPLICATE' | 'OUT_OF_ORDER' } {
+  if (
+    !params.incomingSymbol ||
+    params.incomingSymbol.toUpperCase() !== params.expectedSymbol.toUpperCase()
+  ) {
+    return { ok: false, reason: 'SYMBOL_MISMATCH' };
+  }
+
+  if (params.eventType === 'BOOK_TICKER') {
+    if (
+      typeof params.bid !== 'number' ||
+      typeof params.ask !== 'number' ||
+      !Number.isFinite(params.bid) ||
+      !Number.isFinite(params.ask) ||
+      params.bid <= 0 ||
+      params.ask <= 0
+    ) {
+      return { ok: false, reason: 'INVALID_PAYLOAD' };
+    }
+    if (
+      typeof params.eventUniqueId === 'number' &&
+      typeof params.lastAcceptedUniqueId === 'number'
+    ) {
+      if (params.eventUniqueId === params.lastAcceptedUniqueId) {
+        return { ok: false, reason: 'DUPLICATE' };
+      }
+      if (params.eventUniqueId < params.lastAcceptedUniqueId) {
+        return { ok: false, reason: 'OUT_OF_ORDER' };
+      }
+    }
+    return { ok: true };
+  }
+
+  // Executed trades and broker/OANDA ticks MUST carry a valid positive sourceTimestampMs
+  if (
+    params.sourceTimestampMs === null ||
+    !Number.isFinite(params.sourceTimestampMs) ||
+    params.sourceTimestampMs <= 0 ||
+    params.sourceTimestampMs > params.serverReceiptMs + 60_000
+  ) {
+    return { ok: false, reason: 'INVALID_PAYLOAD' };
+  }
+
+  if (params.eventType === 'TRADE') {
+    if (
+      typeof params.price !== 'number' ||
+      !Number.isFinite(params.price) ||
+      params.price <= 0 ||
+      typeof params.tradeQty !== 'number' ||
+      !Number.isFinite(params.tradeQty) ||
+      params.tradeQty <= 0
+    ) {
+      return { ok: false, reason: 'INVALID_PAYLOAD' };
+    }
+  } else {
+    if (
+      typeof params.bid !== 'number' ||
+      typeof params.ask !== 'number' ||
+      !Number.isFinite(params.bid) ||
+      !Number.isFinite(params.ask) ||
+      params.bid <= 0 ||
+      params.ask <= 0
+    ) {
+      return { ok: false, reason: 'INVALID_PAYLOAD' };
+    }
+  }
+
+  if (
+    typeof params.eventUniqueId === 'number' &&
+    typeof params.lastAcceptedUniqueId === 'number'
+  ) {
+    if (params.eventUniqueId === params.lastAcceptedUniqueId) {
+      return { ok: false, reason: 'DUPLICATE' };
+    }
+    if (params.eventUniqueId < params.lastAcceptedUniqueId) {
+      return { ok: false, reason: 'OUT_OF_ORDER' };
+    }
+  }
+
+  if (
+    params.lastAcceptedSourceTsMs !== null &&
+    params.sourceTimestampMs < params.lastAcceptedSourceTsMs
+  ) {
+    return { ok: false, reason: 'OUT_OF_ORDER' };
+  }
+
+  return { ok: true };
+}
+
+/**
+ * Pure bar aggregation function for M1/M3/M5/M15/M30/H1 UTC candles.
+ * Enforces strict separation:
+ * - BOOK_TICKER never updates exchange trade volume or trade counts.
+ * - TRADE updates OHLC + exchangeVolume + tradeCount.
+ * - OANDA_PRICE / EXNESS_BRIDGE updates OHLC (MID) + brokerTickVolume.
+ */
+export function aggregateEventIntoBars(params: {
+  bars: CandleBar[];
+  timeframe: Timeframe;
+  eventType: MarketTick['eventType'];
+  providerType: MarketTick['providerType'];
+  price: number;
+  tradeQty: number;
+  sourceTimestampMs: number | null;
+  barSource: string;
+}): {
+  action: 'UPDATED_EXISTING' | 'OPENED_NEW' | 'IGNORED_QUOTE_ONLY' | 'REJECTED_OUT_OF_ORDER';
+  finalizedBar?: CandleBar;
+  activeBar?: CandleBar;
+  gapDetectedIntervals: number;
+} {
+  const { bars, timeframe, eventType, providerType, price, tradeQty, sourceTimestampMs, barSource } =
+    params;
+
+  // BOOK_TICKER updates bid/ask quotes ONLY — never exchange trade volume or trade counts
+  if (eventType === 'BOOK_TICKER') {
+    return { action: 'IGNORED_QUOTE_ONLY', gapDetectedIntervals: 0 };
+  }
+
+  if (sourceTimestampMs === null || !Number.isFinite(sourceTimestampMs) || sourceTimestampMs <= 0) {
+    return { action: 'REJECTED_OUT_OF_ORDER', gapDetectedIntervals: 0 };
+  }
+
+  const tfSec = TIMEFRAME_SECONDS[timeframe];
+  const tickSec = Math.floor(sourceTimestampMs / 1000);
+  const bucketTime = Math.floor(tickSec / tfSec) * tfSec;
+  const startTimestampMs = bucketTime * 1000;
+  const endTimestampMs = (bucketTime + tfSec) * 1000;
+  const lastBar = bars[bars.length - 1];
+
+  const isExchangeTrade = eventType === 'TRADE' && providerType === 'PUBLIC_PROXY';
+  const volIncrement = isExchangeTrade ? (tradeQty > 0 ? tradeQty : 0) : 1;
+  const volumeSourceType: VolumeSourceType = isExchangeTrade
+    ? 'EXCHANGE_TRADE_VOLUME'
+    : 'BROKER_TICK_VOLUME';
+
+  if (lastBar && bucketTime < lastBar.time) {
+    // Reject late out-of-order event belonging to an already closed/prior bucket
+    return { action: 'REJECTED_OUT_OF_ORDER', gapDetectedIntervals: 0 };
+  }
+
+  if (!lastBar || bucketTime > lastBar.time) {
+    let finalizedBar: CandleBar | undefined;
+    let gapDetectedIntervals = 0;
+
+    if (lastBar) {
+      if (lastBar.completionStatus !== 'COMPLETED') {
+        lastBar.completionStatus = 'COMPLETED';
+        lastBar.elapsedFraction = 1;
+      }
+      finalizedBar = { ...lastBar };
+      if (bucketTime - lastBar.time > tfSec) {
+        gapDetectedIntervals = Math.max(1, Math.round((bucketTime - lastBar.time) / tfSec) - 1);
+      }
+    }
+
+    const newBar: CandleBar = {
+      time: bucketTime,
+      startTimestampMs,
+      endTimestampMs,
+      open: price,
+      high: price,
+      low: price,
+      close: price,
+      volume: roundTo(volIncrement, 6),
+      volumeSourceType,
+      volumeAvailable: true,
+      exchangeVolume: isExchangeTrade ? roundTo(volIncrement, 6) : null,
+      brokerTickVolume: isExchangeTrade ? null : 1,
+      quoteCount: eventType === 'OANDA_PRICE' || eventType === 'EXNESS_BRIDGE' ? 1 : 0,
+      tradeCount: isExchangeTrade ? 1 : 0,
+      tickCount: 1,
+      source: barSource,
+      priceComponent: isExchangeTrade ? 'TRADE' : 'MID',
+      completionStatus: 'FORMING',
+      relativeVolume: 1.0,
+      spreadRatio: 1.0,
+    };
+    bars.push(newBar);
+    if (bars.length > 220) {
+      bars.shift();
+    }
+
+    return {
+      action: 'OPENED_NEW',
+      finalizedBar,
+      activeBar: newBar,
+      gapDetectedIntervals,
+    };
+  }
+
+  // bucketTime === lastBar.time -> update current forming bar OHLC & volume cleanly
+  lastBar.high = Math.max(lastBar.high, price);
+  lastBar.low = Math.min(lastBar.low, price);
+  lastBar.close = price;
+  lastBar.tickCount = (lastBar.tickCount ?? 0) + 1;
+  lastBar.volumeSourceType = volumeSourceType;
+  lastBar.volumeAvailable = true;
+  if (isExchangeTrade) {
+    lastBar.tradeCount = (lastBar.tradeCount ?? 0) + 1;
+    if (volIncrement > 0) {
+      lastBar.volume = roundTo(lastBar.volume + volIncrement, 6);
+      lastBar.exchangeVolume = roundTo((lastBar.exchangeVolume ?? 0) + volIncrement, 6);
+    }
+  } else {
+    lastBar.quoteCount = (lastBar.quoteCount ?? 0) + 1;
+    lastBar.volume = roundTo(lastBar.volume + 1, 4);
+    lastBar.brokerTickVolume = (lastBar.brokerTickVolume ?? 0) + 1;
+  }
+  lastBar.startTimestampMs = startTimestampMs;
+  lastBar.endTimestampMs = endTimestampMs;
+  lastBar.priceComponent = isExchangeTrade ? 'TRADE' : 'MID';
+  lastBar.completionStatus = 'FORMING';
+
+  return {
+    action: 'UPDATED_EXISTING',
+    activeBar: lastBar,
+    gapDetectedIntervals: 0,
+  };
+}
+
+/**
+ * Computes Relative Volume ONLY against trailing COMPLETED candles from the same source & timeframe.
+ * For partial/FORMING candles, normalizes expected baseline volume by elapsed timeframe fraction
+ * and never triggers unconfirmed CAB climax flags on incomplete bars.
+ */
+export function computeNormalizedRelativeVolume(
+  bars: CandleBar[],
+  timeframe: Timeframe,
+  nowMs = Date.now()
+): void {
+  const tfMs = TIMEFRAME_SECONDS[timeframe] * 1000;
+
+  for (let i = 0; i < bars.length; i++) {
+    const bar = bars[i];
+    const startMs = bar.startTimestampMs ?? bar.time * 1000;
+    const endMs = bar.endTimestampMs ?? startMs + tfMs;
+    const isCompleted = bar.completionStatus === 'COMPLETED' || (nowMs >= endMs && i < bars.length - 1);
+
+    // Filter trailing 20 COMPLETED candles from the SAME source only (never mix sources)
+    const comparableWindow: CandleBar[] = [];
+    for (let j = i - 1; j >= 0 && comparableWindow.length < 20; j--) {
+      const candidate = bars[j];
+      if (candidate.completionStatus === 'COMPLETED' && (!bar.source || !candidate.source || candidate.source === bar.source)) {
+        comparableWindow.push(candidate);
+      }
+    }
+
+    if (comparableWindow.length >= 5) {
+      const avgVol =
+        comparableWindow.reduce((acc, b) => acc + b.volume, 0) / comparableWindow.length;
+      const avgSpread =
+        comparableWindow.reduce((acc, b) => acc + (b.high - b.low), 0) / comparableWindow.length;
+
+      let elapsedFraction = 1;
+      if (!isCompleted) {
+        const rawElapsed = Math.max(5000, nowMs - startMs);
+        elapsedFraction = Math.min(1, Math.max(0.08, rawElapsed / tfMs));
+      }
+      bar.elapsedFraction = roundTo(elapsedFraction, 3);
+
+      const expectedBaselineVol = avgVol * elapsedFraction;
+      bar.relativeVolume =
+        avgVol > 0 ? roundTo(bar.volume / Math.max(expectedBaselineVol, 1e-6), 2) : 1.0;
+      bar.spreadRatio =
+        avgSpread > 0 ? roundTo((bar.high - bar.low) / Math.max(avgSpread, 1e-6), 2) : 1.0;
+
+      // Only COMPLETED candles can be marked as historical CAB climax candidates
+      if (
+        isCompleted &&
+        bar.close < bar.open &&
+        (bar.relativeVolume ?? 1) >= 1.85 &&
+        (bar.spreadRatio ?? 1) >= 1.45
+      ) {
+        bar.isCabCandidate = true;
+        bar.cabDirection = 'BULLISH_CLIMAX';
+      } else {
+        bar.isCabCandidate = false;
+      }
+    } else {
+      bar.elapsedFraction = isCompleted ? 1 : roundTo(Math.min(1, Math.max(0.08, (nowMs - startMs) / tfMs)), 3);
+      bar.relativeVolume = 1.0;
+      bar.spreadRatio = 1.0;
+      bar.isCabCandidate = false;
+    }
+  }
+}
+
+interface NormalizedBarValidation {
+  bars: CandleBar[];
+  missingHistoricalIntervals: number;
+  candleOrderingValid: boolean;
+  duplicateCandlesRemoved: number;
+}
+
+function validateAndNormalizeBars(
+  rawBars: CandleBar[],
+  timeframe: Timeframe,
+  is24x7: boolean
+): NormalizedBarValidation {
+  const tfSec = TIMEFRAME_SECONDS[timeframe];
+  const sorted = [...rawBars].sort((a, b) => a.time - b.time);
+  const deduped: CandleBar[] = [];
+  let duplicateCandlesRemoved = 0;
+
+  for (const bar of sorted) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && prev.time === bar.time) {
+      duplicateCandlesRemoved += 1;
+      deduped[deduped.length - 1] = bar;
+    } else {
+      deduped.push(bar);
+    }
+  }
+
+  let candleOrderingValid = true;
+  let missingHistoricalIntervals = 0;
+  for (let i = 1; i < deduped.length; i++) {
+    const delta = deduped[i].time - deduped[i - 1].time;
+    if (delta <= 0) {
+      candleOrderingValid = false;
+      continue;
+    }
+    if (delta > tfSec) {
+      const maxIntradayGapSec = is24x7 ? Number.POSITIVE_INFINITY : 45 * 60;
+      if (delta <= maxIntradayGapSec) {
+        missingHistoricalIntervals += Math.max(1, Math.round(delta / tfSec) - 1);
+      }
+    }
+  }
+
+  return {
+    bars: deduped,
+    missingHistoricalIntervals,
+    candleOrderingValid,
+    duplicateCandlesRemoved,
+  };
+}
+
 interface InstrumentFeedRuntime {
   instrument: InstrumentSpec;
   mapping: SourceMapping | null;
+  oandaSymbol: string | null;
   barsByTf: Map<Timeframe, CandleBar[]>;
+  validatedMetaByTf: Map<
+    Timeframe,
+    {
+      missingHistoricalIntervals: number;
+      candleOrderingValid: boolean;
+      duplicateCandlesRemoved: number;
+      syncedAtMs: number;
+    }
+  >;
   seq: number;
+  lastEventDedupKey: string | null;
+  lastAcceptedQuoteId: number | null;
+  lastAcceptedTradeId: number | null;
+  lastAcceptedSourceTsMs: number | null;
   lastTick: MarketTick | null;
+  lastQuote: QuoteSnapshot | null;
+  lastTrade: TradeSnapshot | null;
   lastTickReceivedAtMs: number | null;
+  lastQuoteReceiptMs: number | null;
   lastSourceTimestampMs: number | null;
+  lastProcessedAtMs: number | null;
+  lastProviderToBackendDelayMs: number | null;
+  lastBackendProcessingDelayMs: number | null;
   lastBid: number | null;
   lastAsk: number | null;
   tickTimestamps60s: number[];
+  quoteTimestamps60s: number[];
+  tradeTimestamps60s: number[];
+  totalQuoteEvents: number;
+  totalTradeEvents: number;
+  rejectedDuplicates: number;
+  rejectedOutOfOrder: number;
+  rejectedInvalid: number;
   recentTicks: MarketTick[];
   lastEmittedStatus: FeedStatus;
   exnessBridgeActive: boolean;
+  reconciliation: CandleReconciliationResult | null;
 }
 
 class MarketDataFeedHub extends EventEmitter {
   private feeds = new Map<string, InstrumentFeedRuntime>();
-  private symbolToInstIds = new Map<string, string[]>();
-  private gatewayConnected = true;
-  private upstreamWs: WebSocket | null = null;
-  private upstreamConnected = false;
-  private reconnectTimer: NodeJS.Timeout | null = null;
-  private reconnectAttempt = 0;
-  private watchdogTimer: NodeJS.Timeout | null = null;
-  private started = false;
+  private binanceSymbolToInstIds = new Map<string, string[]>();
+  private oandaSymbolToInstIds = new Map<string, string[]>();
+  private gatewayConnected = false; // Exness execution bridge state (strictly false unless real bridge active)
+  private chartObservationEnabled = true;
 
-  public start(instruments: InstrumentSpec[], gatewayConnected: boolean): void {
+  private binanceWs: WebSocket | null = null;
+  private binanceConnected = false;
+  private binanceLastHeartbeatMs: number | null = null;
+  private binancePingTimer: NodeJS.Timeout | null = null;
+  private binanceHasConnectedOnce = false;
+  private binanceReconnectTimer: NodeJS.Timeout | null = null;
+  private binanceReconnectAttempt = 0;
+
+  private watchdogTimer: NodeJS.Timeout | null = null;
+  private boundaryTimer: NodeJS.Timeout | null = null;
+  private started = false;
+  private oandaListenersBound = false;
+
+  public start(
+    instruments: InstrumentSpec[],
+    gatewayConnected: boolean,
+    chartObservationEnabled = true
+  ): void {
     this.gatewayConnected = gatewayConnected;
-    this.syncInstruments(instruments, gatewayConnected);
+    this.chartObservationEnabled = chartObservationEnabled;
+    this.syncInstruments(instruments, gatewayConnected, chartObservationEnabled);
+
+    if (!this.oandaListenersBound) {
+      this.oandaListenersBound = true;
+      oandaClient.on('price', (evt: OandaStreamPriceEvent) => this.handleOandaPrice(evt));
+      oandaClient.on('streamRecovered', () => this.handleUpstreamRecovered('OANDA_V20'));
+      oandaClient.on('statusChanged', () => this.evaluateStaleStates());
+      oandaClient.on('heartbeatTimeout', () => this.evaluateStaleStates());
+    }
 
     if (!this.started) {
       this.started = true;
-      this.connectUpstreamStream();
-      this.watchdogTimer = setInterval(() => this.evaluateStaleStates(), 1000);
+      void this.initializeProviders();
+      this.watchdogTimer = setInterval(() => this.evaluateStaleStates(), 500);
+      this.boundaryTimer = setInterval(() => this.finalizeExpiredCandles(), 250);
     }
   }
 
-  public syncInstruments(instruments: InstrumentSpec[], gatewayConnected: boolean): void {
+  private async initializeProviders(): Promise<void> {
+    const requestedOandaSymbols = Array.from(this.oandaSymbolToInstIds.keys());
+    await oandaClient.initializeAndConnect(requestedOandaSymbols);
+
+    const needProxy = this.doesAnyActiveInstrumentNeedProxy();
+    if (needProxy) {
+      this.connectBinanceProxyStream();
+    }
+  }
+
+  private doesAnyActiveInstrumentNeedProxy(): boolean {
+    if (!this.chartObservationEnabled) return false;
+    for (const feed of this.feeds.values()) {
+      if (feed.instrument.status !== 'Active' || !isChecklistComplete(feed.instrument)) continue;
+      if (this.shouldUseOandaForFeed(feed)) continue;
+      if (feed.mapping) return true;
+    }
+    return false;
+  }
+
+  private shouldUseOandaForFeed(feed: InstrumentFeedRuntime): boolean {
+    if (feed.exnessBridgeActive) return false;
+    if (!feed.oandaSymbol) return false;
+    if (!oandaClient.isConfigured()) return false;
+
+    const status = oandaClient.getStatusSummary();
+    if (status.authenticated) {
+      return oandaClient.isInstrumentEligible(feed.oandaSymbol);
+    }
+    return true;
+  }
+
+  public setChartObservationEnabled(enabled: boolean): void {
+    this.chartObservationEnabled = enabled;
+    if (enabled && this.doesAnyActiveInstrumentNeedProxy() && !this.binanceWs) {
+      this.connectBinanceProxyStream();
+    }
+    this.evaluateStaleStates();
+  }
+
+  public isChartObservationEnabled(): boolean {
+    return this.chartObservationEnabled;
+  }
+
+  public async reconnectOanda(): Promise<ReturnType<typeof oandaClient.getStatusSummary>> {
+    for (const feed of this.feeds.values()) {
+      if (feed.oandaSymbol) {
+        feed.barsByTf.clear();
+        feed.validatedMetaByTf.clear();
+      }
+    }
+    const requestedOandaSymbols = Array.from(this.oandaSymbolToInstIds.keys());
+    const summary = await oandaClient.initializeAndConnect(requestedOandaSymbols);
+    if (this.doesAnyActiveInstrumentNeedProxy() && !this.binanceWs) {
+      this.connectBinanceProxyStream();
+    }
+    this.evaluateStaleStates();
+    return summary;
+  }
+
+  public syncInstruments(
+    instruments: InstrumentSpec[],
+    gatewayConnected: boolean,
+    chartObservationEnabled = this.chartObservationEnabled
+  ): void {
     const prevConnected = this.gatewayConnected;
     this.gatewayConnected = gatewayConnected;
-    this.symbolToInstIds.clear();
+    this.chartObservationEnabled = chartObservationEnabled;
+    this.binanceSymbolToInstIds.clear();
+    this.oandaSymbolToInstIds.clear();
 
     for (const inst of instruments) {
       const mapping = SOURCE_SYMBOL_MAP[inst.requestedLabel] ?? null;
+      const oandaSymbol = OANDA_INSTRUMENT_MAP[inst.requestedLabel] ?? null;
       const existing = this.feeds.get(inst.id);
       if (existing) {
         existing.instrument = inst;
         existing.mapping = mapping;
+        existing.oandaSymbol = oandaSymbol;
       } else {
         this.feeds.set(inst.id, {
           instrument: inst,
           mapping,
+          oandaSymbol,
           barsByTf: new Map(),
+          validatedMetaByTf: new Map(),
           seq: 0,
+          lastEventDedupKey: null,
+          lastAcceptedQuoteId: null,
+          lastAcceptedTradeId: null,
+          lastAcceptedSourceTsMs: null,
           lastTick: null,
+          lastQuote: null,
+          lastTrade: null,
           lastTickReceivedAtMs: null,
+          lastQuoteReceiptMs: null,
           lastSourceTimestampMs: null,
+          lastProcessedAtMs: null,
+          lastProviderToBackendDelayMs: null,
+          lastBackendProcessingDelayMs: null,
           lastBid: null,
           lastAsk: null,
           tickTimestamps60s: [],
+          quoteTimestamps60s: [],
+          tradeTimestamps60s: [],
+          totalQuoteEvents: 0,
+          totalTradeEvents: 0,
+          rejectedDuplicates: 0,
+          rejectedOutOfOrder: 0,
+          rejectedInvalid: 0,
           recentTicks: [],
           lastEmittedStatus: 'DISCONNECTED',
           exnessBridgeActive: false,
+          reconciliation: null,
         });
       }
 
-      if (mapping && inst.status === 'Active' && isChecklistComplete(inst)) {
-        const key = mapping.sourceSymbol.toUpperCase();
-        const arr = this.symbolToInstIds.get(key) ?? [];
-        arr.push(inst.id);
-        this.symbolToInstIds.set(key, arr);
+      if (inst.status === 'Active' && isChecklistComplete(inst)) {
+        if (mapping) {
+          const key = mapping.sourceSymbol.toUpperCase();
+          const arr = this.binanceSymbolToInstIds.get(key) ?? [];
+          arr.push(inst.id);
+          this.binanceSymbolToInstIds.set(key, arr);
+        }
+        if (oandaSymbol) {
+          const arr = this.oandaSymbolToInstIds.get(oandaSymbol) ?? [];
+          arr.push(inst.id);
+          this.oandaSymbolToInstIds.set(oandaSymbol, arr);
+        }
       }
     }
 
     if (prevConnected !== gatewayConnected) {
-      if (!gatewayConnected) {
-        for (const feed of this.feeds.values()) {
-          feed.lastEmittedStatus = 'DISCONNECTED';
-        }
-      }
       this.emit('gatewayStatus', {
         connected: gatewayConnected,
         serverTimeMs: Date.now(),
@@ -182,17 +738,114 @@ class MarketDataFeedHub extends EventEmitter {
   }
 
   public isUpstreamConnected(): boolean {
-    return this.upstreamConnected;
+    return oandaClient.isStreamConnected() || this.binanceConnected;
   }
 
-  private connectUpstreamStream(): void {
-    if (this.upstreamWs) {
+  private handleUpstreamRecovered(provider: 'OANDA_V20' | 'PUBLIC_PROXY'): void {
+    for (const feed of this.feeds.values()) {
+      const isOanda = this.shouldUseOandaForFeed(feed);
+      if ((provider === 'OANDA_V20' && isOanda) || (provider === 'PUBLIC_PROXY' && !isOanda)) {
+        feed.validatedMetaByTf.clear();
+        for (const tf of ['M1', 'M5'] as Timeframe[]) {
+          if (feed.barsByTf.has(tf)) {
+            void this.ensureHistoricalBars(feed.instrument, tf, 140, true).catch(() => {});
+          }
+        }
+      }
+    }
+  }
+
+  private handleOandaPrice(evt: OandaStreamPriceEvent): void {
+    if (!this.chartObservationEnabled) return;
+    const instIds = this.oandaSymbolToInstIds.get(evt.instrument);
+    if (!instIds || instIds.length === 0) return;
+
+    for (const instId of instIds) {
+      const feed = this.feeds.get(instId);
+      if (!feed || feed.exnessBridgeActive) continue;
+
+      const validation = validateIncomingMarketEvent({
+        expectedSymbol: feed.oandaSymbol ?? evt.instrument,
+        incomingSymbol: evt.instrument,
+        eventType: 'OANDA_PRICE',
+        bid: evt.bid,
+        ask: evt.ask,
+        sourceTimestampMs: evt.sourceTimestampMs,
+        serverReceiptMs: evt.serverReceiptMs,
+        lastAcceptedSourceTsMs: feed.lastAcceptedSourceTsMs,
+      });
+
+      if (!validation.ok) {
+        if (validation.reason === 'DUPLICATE') feed.rejectedDuplicates += 1;
+        else if (validation.reason === 'OUT_OF_ORDER') feed.rejectedOutOfOrder += 1;
+        else feed.rejectedInvalid += 1;
+        continue;
+      }
+
+      const dedupKey = `OANDA|${evt.sourceTimestampMs}|${evt.bid}|${evt.ask}`;
+      if (feed.lastEventDedupKey === dedupKey) {
+        feed.rejectedDuplicates += 1;
+        continue;
+      }
+      feed.lastEventDedupKey = dedupKey;
+      feed.lastAcceptedSourceTsMs = evt.sourceTimestampMs;
+
+      feed.lastBid = evt.bid;
+      feed.lastAsk = evt.ask;
+
+      const spreadPoints =
+        feed.instrument.tickSize > 0
+          ? Math.max(0, Math.round((evt.ask - evt.bid) / feed.instrument.tickSize))
+          : 0;
+
+      const envLabel = oandaClient.getEnvironment() === 'live' ? 'Live' : 'Practice';
+      const srcName = `OANDA v20 ${envLabel} Official Stream (${evt.instrument})`;
+
+      feed.lastQuote = {
+        bid: evt.bid,
+        ask: evt.ask,
+        mid: evt.mid,
+        spreadPoints,
+        sourceSymbol: evt.instrument,
+        sourceName: srcName,
+        hasSourceTimestamp: true,
+        sourceTimestampMs: evt.sourceTimestampMs,
+        serverReceiptMs: evt.serverReceiptMs,
+        eventType: 'OANDA_PRICE',
+      };
+
+      this.recordAndBroadcastTick(feed, {
+        providerType: 'OANDA_V20',
+        eventType: 'OANDA_PRICE',
+        sourceSymbol: evt.instrument,
+        sourceName: srcName,
+        providerEventTimeIso: evt.providerEventTimeIso,
+        hasSourceTimestamp: true,
+        sourceTimestampMs: evt.sourceTimestampMs,
+        serverTimeMs: evt.serverReceiptMs,
+        bid: evt.bid,
+        ask: evt.ask,
+        mid: evt.mid,
+        spreadPoints,
+        tradeQty: 0, // OANDA provides tick-volume count only, never centralized exchange trade volume
+        volumeBasis: `Broker Tick Volume (OANDA v20 ${envLabel})`,
+        tradeable: evt.tradeable,
+      });
+    }
+  }
+
+  private connectBinanceProxyStream(): void {
+    if (this.binancePingTimer) {
+      clearInterval(this.binancePingTimer);
+      this.binancePingTimer = null;
+    }
+    if (this.binanceWs) {
       try {
-        this.upstreamWs.close();
+        this.binanceWs.close();
       } catch {
         // ignore
       }
-      this.upstreamWs = null;
+      this.binanceWs = null;
     }
 
     const streams = ['btcusdt', 'ethusdt', 'eurusdt', 'paxgusdt']
@@ -201,15 +854,37 @@ class MarketDataFeedHub extends EventEmitter {
 
     const url = `wss://stream.binance.com:9443/stream?streams=${streams}`;
     const ws = new WebSocket(url);
-    this.upstreamWs = ws;
+    this.binanceWs = ws;
 
     ws.on('open', () => {
-      this.upstreamConnected = true;
-      this.reconnectAttempt = 0;
+      const wasReconnect = this.binanceHasConnectedOnce;
+      this.binanceHasConnectedOnce = true;
+      this.binanceConnected = true;
+      this.binanceLastHeartbeatMs = Date.now();
+      this.binanceReconnectAttempt = 0;
+
+      if (this.binancePingTimer) clearInterval(this.binancePingTimer);
+      this.binancePingTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.ping();
+          } catch {
+            // ignore
+          }
+        }
+      }, 5000);
+
+      if (wasReconnect) {
+        this.handleUpstreamRecovered('PUBLIC_PROXY');
+      }
+    });
+
+    ws.on('pong', () => {
+      this.binanceLastHeartbeatMs = Date.now();
     });
 
     ws.on('message', (raw) => {
-      if (!this.gatewayConnected) return;
+      if (!this.chartObservationEnabled) return;
       try {
         const payload = JSON.parse(raw.toString()) as {
           stream?: string;
@@ -223,101 +898,201 @@ class MarketDataFeedHub extends EventEmitter {
     });
 
     ws.on('error', () => {
-      this.upstreamConnected = false;
+      this.binanceConnected = false;
     });
 
     ws.on('close', () => {
-      this.upstreamConnected = false;
-      this.upstreamWs = null;
+      if (this.binancePingTimer) {
+        clearInterval(this.binancePingTimer);
+        this.binancePingTimer = null;
+      }
+      this.binanceConnected = false;
+      this.binanceWs = null;
       this.evaluateStaleStates();
-      const delay = Math.min(15000, 1000 * Math.pow(2, this.reconnectAttempt));
-      this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 5);
-      if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = setTimeout(() => this.connectUpstreamStream(), delay);
+      if (!this.doesAnyActiveInstrumentNeedProxy()) return;
+      const delay = Math.min(15000, 1000 * Math.pow(2, this.binanceReconnectAttempt));
+      this.binanceReconnectAttempt = Math.min(this.binanceReconnectAttempt + 1, 5);
+      if (this.binanceReconnectTimer) clearTimeout(this.binanceReconnectTimer);
+      this.binanceReconnectTimer = setTimeout(() => this.connectBinanceProxyStream(), delay);
     });
   }
 
   private handleBinanceMessage(data: Record<string, unknown>): void {
+    const receivedAtMs = Date.now();
     const symbol = typeof data.s === 'string' ? data.s.toUpperCase() : '';
     if (!symbol) return;
-    const instIds = this.symbolToInstIds.get(symbol);
+    const instIds = this.binanceSymbolToInstIds.get(symbol);
     if (!instIds || instIds.length === 0) return;
 
-    const receivedAtMs = Date.now();
     const eventTypeStr = typeof data.e === 'string' ? data.e : 'bookTicker';
 
     for (const instId of instIds) {
       const feed = this.feeds.get(instId);
       if (!feed || !feed.mapping) continue;
-      if (feed.exnessBridgeActive) continue; // Prefer real Exness bridge ticks if ever connected
+      if (feed.exnessBridgeActive || this.shouldUseOandaForFeed(feed)) continue;
 
       const decimals = feed.mapping.decimals;
-      let bid = feed.lastBid;
-      let ask = feed.lastAsk;
-      let mid = feed.lastTick?.mid ?? null;
-      let tradeQty = 0;
-      let sourceTimestampMs = receivedAtMs;
-      let tickType: MarketTick['eventType'] = 'BOOK_TICKER';
+      const srcName =
+        oandaClient.isConfigured() && oandaClient.isAuthenticated() && feed.oandaSymbol
+          ? `${feed.mapping.proxyDisplayLabel} (${feed.oandaSymbol} Ineligible on OANDA · PROXY DATA — NOT BROKER DATA)`
+          : feed.mapping.sourceName;
 
       if (eventTypeStr === 'trade') {
-        tickType = 'TRADE';
         const price = Number(data.p);
         const qty = Number(data.q);
-        const tradeTime = Number(data.T || data.E);
-        if (!Number.isFinite(price) || price <= 0) continue;
-        sourceTimestampMs = Number.isFinite(tradeTime) && tradeTime > 0 ? tradeTime : receivedAtMs;
-        tradeQty = Number.isFinite(qty) && qty > 0 ? qty : 0;
+        const rawTradeTime = Number(data.T || data.E);
+        const rawTradeId = Number(data.t);
+        const sourceTimestampMs = Number.isFinite(rawTradeTime) && rawTradeTime > 0 ? rawTradeTime : null;
+        const tradeId = Number.isFinite(rawTradeId) ? rawTradeId : null;
 
-        if (bid !== null && ask !== null && price >= bid && price <= ask) {
-          mid = roundTo((bid + ask) / 2, decimals);
-        } else {
-          const halfSpread =
-            bid !== null && ask !== null
-              ? (ask - bid) / 2
-              : (feed.instrument.typicalSpreadPoints * feed.instrument.tickSize) / 2;
-          bid = roundTo(price - halfSpread, decimals);
-          ask = roundTo(price + halfSpread, decimals);
-          mid = roundTo(price, decimals);
+        const validation = validateIncomingMarketEvent({
+          expectedSymbol: feed.mapping.sourceSymbol,
+          incomingSymbol: symbol,
+          eventType: 'TRADE',
+          price: roundTo(price, decimals),
+          tradeQty: qty,
+          sourceTimestampMs,
+          serverReceiptMs: receivedAtMs,
+          lastAcceptedSourceTsMs: feed.lastAcceptedSourceTsMs,
+          eventUniqueId: tradeId,
+          lastAcceptedUniqueId: feed.lastAcceptedTradeId,
+        });
+
+        if (!validation.ok) {
+          if (validation.reason === 'DUPLICATE') feed.rejectedDuplicates += 1;
+          else if (validation.reason === 'OUT_OF_ORDER') feed.rejectedOutOfOrder += 1;
+          else feed.rejectedInvalid += 1;
+          continue;
         }
+
+        const roundedPrice = roundTo(price, decimals);
+        if (tradeId !== null) feed.lastAcceptedTradeId = tradeId;
+        if (sourceTimestampMs !== null) feed.lastAcceptedSourceTsMs = sourceTimestampMs;
+
+        // Preserve genuine BBO quotes if available; do NOT overwrite quote BBO with synthetic trade spreads unless no quote yet
+        const bid = feed.lastBid ?? roundedPrice;
+        const ask = feed.lastAsk ?? roundedPrice;
+        const spreadPoints =
+          feed.instrument.tickSize > 0
+            ? Math.max(0, Math.round((ask - bid) / feed.instrument.tickSize))
+            : 0;
+
+        feed.lastTrade = {
+          price: roundedPrice,
+          qty,
+          sourceSymbol: feed.mapping.sourceSymbol,
+          sourceName: srcName,
+          sourceTimestampMs: sourceTimestampMs!,
+          serverReceiptMs: receivedAtMs,
+          eventType: 'TRADE',
+          tradeId: tradeId ?? undefined,
+        };
+
+        this.recordAndBroadcastTick(feed, {
+          providerType: 'PUBLIC_PROXY',
+          eventType: 'TRADE',
+          sourceSymbol: feed.mapping.sourceSymbol,
+          sourceName: srcName,
+          providerEventTimeIso: new Date(sourceTimestampMs!).toISOString(),
+          hasSourceTimestamp: true,
+          sourceTimestampMs,
+          serverTimeMs: receivedAtMs,
+          bid,
+          ask,
+          mid: roundedPrice,
+          spreadPoints,
+          tradeQty: qty,
+          volumeBasis: feed.mapping.volumeBasis,
+          tradeable: false, // Proxy data is NEVER broker-executable
+          tradeId: tradeId ?? undefined,
+        });
       } else {
-        // Spot @bookTicker event
+        // BOOK_TICKER: updates bid/ask quotes ONLY, never trade counts or exchange volume
         const b = Number(data.b);
         const a = Number(data.a);
-        if (!Number.isFinite(b) || !Number.isFinite(a) || b <= 0 || a <= 0) continue;
-        bid = roundTo(b, decimals);
-        ask = roundTo(a, decimals);
-        mid = roundTo((bid + ask) / 2, decimals);
+        const rawUpdateId = Number(data.u);
+        const quoteId = Number.isFinite(rawUpdateId) ? rawUpdateId : null;
+        // Binance Spot bookTicker does not include E/T event timestamp; never forge one from receivedAtMs
         const evtTime = Number(data.E);
-        sourceTimestampMs = Number.isFinite(evtTime) && evtTime > 0 ? evtTime : receivedAtMs;
+        const sourceTimestampMs = Number.isFinite(evtTime) && evtTime > 0 ? evtTime : null;
+
+        const validation = validateIncomingMarketEvent({
+          expectedSymbol: feed.mapping.sourceSymbol,
+          incomingSymbol: symbol,
+          eventType: 'BOOK_TICKER',
+          bid: b,
+          ask: a,
+          sourceTimestampMs,
+          serverReceiptMs: receivedAtMs,
+          lastAcceptedSourceTsMs: null,
+          eventUniqueId: quoteId,
+          lastAcceptedUniqueId: feed.lastAcceptedQuoteId,
+        });
+
+        if (!validation.ok) {
+          if (validation.reason === 'DUPLICATE') feed.rejectedDuplicates += 1;
+          else if (validation.reason === 'OUT_OF_ORDER') feed.rejectedOutOfOrder += 1;
+          else feed.rejectedInvalid += 1;
+          continue;
+        }
+
+        const bid = roundTo(b, decimals);
+        const ask = roundTo(a, decimals);
+        const mid = roundTo((bid + ask) / 2, decimals);
+        const dedupKey = `BOOK|${quoteId ?? ''}|${bid}|${ask}`;
+        if (feed.lastEventDedupKey === dedupKey) {
+          feed.rejectedDuplicates += 1;
+          continue;
+        }
+        feed.lastEventDedupKey = dedupKey;
+        if (quoteId !== null) feed.lastAcceptedQuoteId = quoteId;
+
+        feed.lastBid = bid;
+        feed.lastAsk = ask;
+
+        const spreadPoints =
+          feed.instrument.tickSize > 0
+            ? Math.max(0, Math.round((ask - bid) / feed.instrument.tickSize))
+            : 0;
+
+        feed.lastQuote = {
+          bid,
+          ask,
+          mid,
+          spreadPoints,
+          sourceSymbol: feed.mapping.sourceSymbol,
+          sourceName: srcName,
+          hasSourceTimestamp: sourceTimestampMs !== null,
+          sourceTimestampMs,
+          serverReceiptMs: receivedAtMs,
+          eventType: 'BOOK_TICKER',
+          quoteId: quoteId ?? undefined,
+        };
+
+        this.recordAndBroadcastTick(feed, {
+          providerType: 'PUBLIC_PROXY',
+          eventType: 'BOOK_TICKER',
+          sourceSymbol: feed.mapping.sourceSymbol,
+          sourceName: srcName,
+          providerEventTimeIso: sourceTimestampMs !== null ? new Date(sourceTimestampMs).toISOString() : null,
+          hasSourceTimestamp: sourceTimestampMs !== null,
+          sourceTimestampMs,
+          serverTimeMs: receivedAtMs,
+          bid,
+          ask,
+          mid,
+          spreadPoints,
+          tradeQty: 0, // Zero-quantity quote event NEVER added to exchange volume
+          volumeBasis: feed.mapping.volumeBasis,
+          tradeable: false,
+          quoteId: quoteId ?? undefined,
+        });
       }
-
-      if (bid === null || ask === null || mid === null) continue;
-      feed.lastBid = bid;
-      feed.lastAsk = ask;
-
-      const spreadPoints =
-        feed.instrument.tickSize > 0
-          ? Math.max(0, Math.round((ask - bid) / feed.instrument.tickSize))
-          : 0;
-
-      this.recordAndBroadcastTick(feed, {
-        eventType: tickType,
-        sourceSymbol: feed.mapping.sourceSymbol,
-        sourceName: feed.mapping.sourceName,
-        sourceTimestampMs,
-        serverTimeMs: receivedAtMs,
-        bid,
-        ask,
-        mid,
-        spreadPoints,
-        tradeQty,
-        volumeBasis: feed.mapping.volumeBasis,
-      });
     }
   }
 
   /**
-   * Optional ingestion endpoint for a real Exness MT5/MT4 EA bridge when configured.
+   * Direct push ingestion for an authenticated Exness MT5/MT4 bridge (Execution Broker).
    */
   public ingestExternalExnessTick(params: {
     instrumentId: string;
@@ -327,57 +1102,177 @@ class MarketDataFeedHub extends EventEmitter {
     tradeQty?: number;
   }): MarketTick | null {
     const feed = this.feeds.get(params.instrumentId);
-    if (!feed || !this.gatewayConnected) return null;
+    if (!feed) return null;
+
+    const nowMs = Date.now();
+    const srcMs = params.sourceTimestampMs ?? null;
+    if (srcMs === null || !Number.isFinite(srcMs) || srcMs <= 0) {
+      feed.rejectedInvalid += 1;
+      return null;
+    }
 
     const decimals = PRICE_SEEDS[feed.instrument.requestedLabel]?.decimals ?? 2;
     const bid = roundTo(params.bid, decimals);
     const ask = roundTo(params.ask, decimals);
     const mid = roundTo((bid + ask) / 2, decimals);
-    const nowMs = Date.now();
     const spreadPoints =
       feed.instrument.tickSize > 0
         ? Math.max(0, Math.round((ask - bid) / feed.instrument.tickSize))
         : 0;
 
+    this.gatewayConnected = true;
     feed.exnessBridgeActive = true;
     feed.lastBid = bid;
     feed.lastAsk = ask;
+    feed.lastAcceptedSourceTsMs = srcMs;
+
+    const srcName = `Exness Demo Bridge (${feed.instrument.brokerSymbol})`;
+    feed.lastQuote = {
+      bid,
+      ask,
+      mid,
+      spreadPoints,
+      sourceSymbol: feed.instrument.brokerSymbol,
+      sourceName: srcName,
+      hasSourceTimestamp: true,
+      sourceTimestampMs: srcMs,
+      serverReceiptMs: nowMs,
+      eventType: 'EXNESS_BRIDGE',
+    };
 
     return this.recordAndBroadcastTick(feed, {
+      providerType: 'EXNESS_BRIDGE',
       eventType: 'EXNESS_BRIDGE',
       sourceSymbol: feed.instrument.brokerSymbol,
-      sourceName: 'Exness Demo Bridge (Direct Push)',
-      sourceTimestampMs: params.sourceTimestampMs ?? nowMs,
+      sourceName: srcName,
+      providerEventTimeIso: new Date(srcMs).toISOString(),
+      hasSourceTimestamp: true,
+      sourceTimestampMs: srcMs,
       serverTimeMs: nowMs,
       bid,
       ask,
       mid,
       spreadPoints,
-      tradeQty: params.tradeQty ?? 1,
-      volumeBasis: 'Tick Volume (Exness Demo Bridge)',
+      tradeQty: params.tradeQty ?? 0,
+      volumeBasis: 'Broker Tick Volume (Exness Demo Bridge)',
+      tradeable: true,
     });
   }
 
   private recordAndBroadcastTick(
     feed: InstrumentFeedRuntime,
-    data: Omit<MarketTick, 'seq' | 'instrumentId' | 'brokerSymbol'>
+    data: Omit<
+      MarketTick,
+      | 'seq'
+      | 'instrumentId'
+      | 'brokerSymbol'
+      | 'backendProcessedAtMs'
+      | 'providerToBackendDelayMs'
+      | 'backendProcessingDelayMs'
+    >
   ): MarketTick {
     feed.seq += 1;
+
+    const barSource =
+      data.providerType === 'OANDA_V20'
+        ? 'OANDA_V20_MID'
+        : data.providerType === 'EXNESS_BRIDGE'
+          ? 'EXNESS_BRIDGE'
+          : 'PUBLIC_PROXY_TRADE';
+
+    // Aggregate genuine price/trade events into cached UTC timeframe series (BOOK_TICKER skipped automatically)
+    const gapTimeframes: Timeframe[] = [];
+    for (const [tf, bars] of feed.barsByTf.entries()) {
+      const agg = aggregateEventIntoBars({
+        bars,
+        timeframe: tf,
+        eventType: data.eventType,
+        providerType: data.providerType,
+        price: data.mid,
+        tradeQty: data.tradeQty,
+        sourceTimestampMs: data.sourceTimestampMs,
+        barSource,
+      });
+
+      if (agg.finalizedBar) {
+        this.emit('candleFinalized', {
+          instrumentId: feed.instrument.id,
+          timeframe: tf,
+          bar: agg.finalizedBar,
+          serverTimeMs: data.serverTimeMs,
+        });
+        if (tf === 'M1' && data.providerType === 'OANDA_V20' && feed.oandaSymbol) {
+          this.scheduleM1Reconciliation(feed, agg.finalizedBar);
+        }
+      }
+
+      if (agg.gapDetectedIntervals > 0) {
+        const meta = feed.validatedMetaByTf.get(tf);
+        if (meta) {
+          meta.missingHistoricalIntervals += agg.gapDetectedIntervals;
+        }
+        gapTimeframes.push(tf);
+      }
+
+      if (agg.action === 'OPENED_NEW' || agg.action === 'UPDATED_EXISTING') {
+        computeNormalizedRelativeVolume(bars, tf, data.serverTimeMs);
+      }
+    }
+
+    // Reconcile gaps from the exact same provider's historical REST endpoint without fabricating bars
+    for (const tf of gapTimeframes) {
+      void this.ensureHistoricalBars(feed.instrument, tf, 140, true).catch(() => {});
+    }
+
+    const backendProcessedAtMs = Date.now();
+    // Measure provider-to-backend latency ONLY when provider sent a genuine source timestamp
+    const providerToBackendDelayMs =
+      data.hasSourceTimestamp && data.sourceTimestampMs !== null
+        ? Math.max(0, data.serverTimeMs - data.sourceTimestampMs)
+        : null;
+    const backendProcessingDelayMs = Math.max(0, backendProcessedAtMs - data.serverTimeMs);
+
     const tick: MarketTick = {
       seq: feed.seq,
       instrumentId: feed.instrument.id,
       brokerSymbol: feed.instrument.brokerSymbol,
+      backendProcessedAtMs,
+      providerToBackendDelayMs,
+      backendProcessingDelayMs,
       ...data,
     };
 
     feed.lastTick = tick;
     feed.lastTickReceivedAtMs = tick.serverTimeMs;
-    feed.lastSourceTimestampMs = tick.sourceTimestampMs;
+    feed.lastProcessedAtMs = backendProcessedAtMs;
+    feed.lastBackendProcessingDelayMs = backendProcessingDelayMs;
+
+    if (tick.eventType === 'BOOK_TICKER' || tick.eventType === 'OANDA_PRICE' || tick.eventType === 'EXNESS_BRIDGE') {
+      feed.lastQuoteReceiptMs = tick.serverTimeMs;
+      feed.totalQuoteEvents += 1;
+      feed.quoteTimestamps60s.push(tick.serverTimeMs);
+    }
+
+    if (tick.eventType === 'TRADE' || tick.eventType === 'EXNESS_BRIDGE') {
+      feed.totalTradeEvents += 1;
+      feed.tradeTimestamps60s.push(tick.serverTimeMs);
+    }
+
+    if (tick.hasSourceTimestamp && tick.sourceTimestampMs !== null) {
+      feed.lastSourceTimestampMs = tick.sourceTimestampMs;
+      feed.lastProviderToBackendDelayMs = providerToBackendDelayMs;
+    }
 
     feed.tickTimestamps60s.push(tick.serverTimeMs);
     const cutoff = tick.serverTimeMs - 60000;
     while (feed.tickTimestamps60s.length > 0 && feed.tickTimestamps60s[0] < cutoff) {
       feed.tickTimestamps60s.shift();
+    }
+    while (feed.quoteTimestamps60s.length > 0 && feed.quoteTimestamps60s[0] < cutoff) {
+      feed.quoteTimestamps60s.shift();
+    }
+    while (feed.tradeTimestamps60s.length > 0 && feed.tradeTimestamps60s[0] < cutoff) {
+      feed.tradeTimestamps60s.shift();
     }
 
     feed.recentTicks.unshift(tick);
@@ -385,107 +1280,275 @@ class MarketDataFeedHub extends EventEmitter {
       feed.recentTicks.pop();
     }
 
-    // Update every cached timeframe series in-place using exact UTC bucket boundaries
-    const tickSec = Math.floor(tick.sourceTimestampMs / 1000);
-    for (const [tf, bars] of feed.barsByTf.entries()) {
-      if (bars.length === 0) continue;
-      const tfSec = TIMEFRAME_SECONDS[tf];
-      const bucketTime = Math.floor(tickSec / tfSec) * tfSec;
-      const lastBar = bars[bars.length - 1];
-
-      if (bucketTime > lastBar.time) {
-        bars.push({
-          time: bucketTime,
-          open: tick.mid,
-          high: tick.mid,
-          low: tick.mid,
-          close: tick.mid,
-          volume: tick.tradeQty,
-          relativeVolume: 1.0,
-          spreadRatio: 1.0,
-        });
-        if (bars.length > 200) {
-          bars.shift();
-        }
-      } else if (bucketTime === lastBar.time) {
-        lastBar.high = Math.max(lastBar.high, tick.mid);
-        lastBar.low = Math.min(lastBar.low, tick.mid);
-        lastBar.close = tick.mid;
-        if (tick.tradeQty > 0) {
-          lastBar.volume = roundTo(lastBar.volume + tick.tradeQty, 4);
-        }
-      }
-    }
-
+    const nextStatus = this.computeInstrumentStatus(feed);
     const prevStatus = feed.lastEmittedStatus;
-    feed.lastEmittedStatus = 'LIVE';
-    if (prevStatus !== 'LIVE') {
+    feed.lastEmittedStatus = nextStatus;
+    if (prevStatus !== nextStatus) {
       this.emit('feedStatus', {
         instrumentId: feed.instrument.id,
-        status: 'LIVE' as FeedStatus,
-        reason: `Tick stream active (${tick.sourceName})`,
-        serverTimeMs: tick.serverTimeMs,
+        status: nextStatus,
+        reason: this.describeStatusReason(feed, nextStatus, backendProcessedAtMs),
+        serverTimeMs: backendProcessedAtMs,
         lastTickReceivedAtMs: feed.lastTickReceivedAtMs,
+        lastQuoteReceiptMs: feed.lastQuoteReceiptMs,
+        lastSourceTimestampMs: feed.lastSourceTimestampMs,
+        heartbeatAtMs: this.getHeartbeatAtMs(feed),
         ticksLast60s: feed.tickTimestamps60s.length,
+        quoteCount60s: feed.quoteTimestamps60s.length,
+        tradeCount60s: feed.tradeTimestamps60s.length,
+        oandaStatus: oandaClient.getStatusSummary(),
+        thresholds: getFeedThresholds(),
       });
     }
 
     this.emit('tick', {
       tick,
       ticksLast60s: feed.tickTimestamps60s.length,
+      quoteCount60s: feed.quoteTimestamps60s.length,
+      tradeCount60s: feed.tradeTimestamps60s.length,
+      totalQuoteEvents: feed.totalQuoteEvents,
+      totalTradeEvents: feed.totalTradeEvents,
+      lastQuote: feed.lastQuote,
+      lastTrade: feed.lastTrade,
+      heartbeatAtMs: this.getHeartbeatAtMs(feed),
+      serverBroadcastAtMs: Date.now(),
     });
 
     return tick;
   }
 
+  private finalizeExpiredCandles(): void {
+    const nowMs = Date.now();
+    for (const feed of this.feeds.values()) {
+      for (const [tf, bars] of feed.barsByTf.entries()) {
+        if (bars.length === 0) continue;
+        const lastBar = bars[bars.length - 1];
+        const endMs = lastBar.endTimestampMs ?? (lastBar.time + TIMEFRAME_SECONDS[tf]) * 1000;
+        if (lastBar.completionStatus !== 'COMPLETED' && nowMs >= endMs) {
+          lastBar.completionStatus = 'COMPLETED';
+          lastBar.elapsedFraction = 1;
+          computeNormalizedRelativeVolume(bars, tf, nowMs);
+          this.emit('candleFinalized', {
+            instrumentId: feed.instrument.id,
+            timeframe: tf,
+            bar: { ...lastBar },
+            serverTimeMs: nowMs,
+          });
+          if (tf === 'M1' && this.shouldUseOandaForFeed(feed) && oandaClient.isAuthenticated()) {
+            this.scheduleM1Reconciliation(feed, { ...lastBar });
+          }
+        }
+      }
+    }
+  }
+
+  private scheduleM1Reconciliation(feed: InstrumentFeedRuntime, closedBar: CandleBar): void {
+    setTimeout(() => {
+      void this.reconcileCandleWithOanda(feed.instrument, 'M1', closedBar).catch(() => {
+        // Non-fatal reconciliation check
+      });
+    }, 2000);
+  }
+
+  public async reconcileCandleWithOanda(
+    instrument: InstrumentSpec,
+    timeframe: Timeframe = 'M1',
+    targetLocalBar?: CandleBar
+  ): Promise<CandleReconciliationResult | null> {
+    const feed = this.feeds.get(instrument.id);
+    if (!feed || !feed.oandaSymbol || !oandaClient.isInstrumentEligible(feed.oandaSymbol)) {
+      return null;
+    }
+
+    const nativeBars = await oandaClient.fetchHistoricalCandles(feed.oandaSymbol, timeframe, 5);
+    const localBars = feed.barsByTf.get(timeframe) ?? [];
+
+    const candidateLocal =
+      targetLocalBar ??
+      [...localBars].reverse().find((b) => b.completionStatus === 'COMPLETED') ??
+      localBars[localBars.length - 1];
+
+    if (!candidateLocal) return null;
+
+    const nativeMatch = nativeBars.find((nb) => nb.time === candidateLocal.time);
+    if (!nativeMatch) {
+      const result: CandleReconciliationResult = {
+        checkedAtMs: Date.now(),
+        timeframe,
+        source: `OANDA v20 (${feed.oandaSymbol})`,
+        candleTimeSec: candidateLocal.time,
+        localBar: {
+          open: candidateLocal.open,
+          high: candidateLocal.high,
+          low: candidateLocal.low,
+          close: candidateLocal.close,
+          volume: candidateLocal.volume,
+        },
+        maxPriceDiff: 0,
+        matched: false,
+        note: 'Native OANDA bar for this minute is not yet returned by REST endpoint.',
+      };
+      feed.reconciliation = result;
+      return result;
+    }
+
+    const diffO = Math.abs(candidateLocal.open - nativeMatch.open);
+    const diffH = Math.abs(candidateLocal.high - nativeMatch.high);
+    const diffL = Math.abs(candidateLocal.low - nativeMatch.low);
+    const diffC = Math.abs(candidateLocal.close - nativeMatch.close);
+    const maxDiff = Math.max(diffO, diffH, diffL, diffC);
+    const tol = instrument.tickSize * 2;
+    const matched = maxDiff <= tol;
+
+    const result: CandleReconciliationResult = {
+      checkedAtMs: Date.now(),
+      timeframe,
+      source: `OANDA v20 (${feed.oandaSymbol})`,
+      candleTimeSec: candidateLocal.time,
+      localBar: {
+        open: candidateLocal.open,
+        high: candidateLocal.high,
+        low: candidateLocal.low,
+        close: candidateLocal.close,
+        volume: candidateLocal.volume,
+      },
+      nativeBar: {
+        open: nativeMatch.open,
+        high: nativeMatch.high,
+        low: nativeMatch.low,
+        close: nativeMatch.close,
+        volume: nativeMatch.volume,
+      },
+      maxPriceDiff: roundTo(maxDiff, PRICE_SEEDS[instrument.requestedLabel]?.decimals ?? 5),
+      matched,
+      note: matched
+        ? `Local ${timeframe} midpoint candle matches OANDA native endpoint within ${tol} tolerance.`
+        : `Max OHLC variance ${maxDiff.toFixed(5)} vs OANDA native midpoint candle (stream cadence <= 4/sec).`,
+    };
+    feed.reconciliation = result;
+    return result;
+  }
+
+  private getHeartbeatAtMs(feed: InstrumentFeedRuntime): number | null {
+    if (this.shouldUseOandaForFeed(feed)) {
+      return oandaClient.getStatusSummary().lastHeartbeatAtMs;
+    }
+    return this.binanceLastHeartbeatMs;
+  }
+
   public computeInstrumentStatus(feed: InstrumentFeedRuntime): FeedStatus {
-    if (!this.gatewayConnected) return 'DISCONNECTED';
-    if (!feed.exnessBridgeActive && !this.upstreamConnected) return 'DISCONNECTED';
+    if (!this.chartObservationEnabled) return 'DISCONNECTED';
     if (feed.instrument.status !== 'Active' || !isChecklistComplete(feed.instrument)) {
       return 'DISCONNECTED';
     }
-    if (feed.lastTickReceivedAtMs === null) {
-      return this.upstreamConnected ? 'DELAYED' : 'DISCONNECTED';
+
+    const useOanda = this.shouldUseOandaForFeed(feed);
+    if (useOanda) {
+      const oStatus = oandaClient.getStatusSummary();
+      if (oStatus.connectionState === 'RECONNECTING' || oStatus.connectionState === 'AUTHENTICATING') {
+        return 'RECONNECTING';
+      }
+      if (!oStatus.authenticated || !oStatus.streamConnected) {
+        return 'DISCONNECTED';
+      }
+    } else if (!feed.exnessBridgeActive && !this.binanceConnected) {
+      return 'DISCONNECTED';
     }
-    const ageMs = Date.now() - feed.lastTickReceivedAtMs;
-    if (ageMs > STALE_DISCONNECTED_MS) return 'DISCONNECTED';
-    if (ageMs > STALE_DELAYED_MS) return 'DELAYED';
-    return 'LIVE';
+
+    if (feed.lastSourceTimestampMs === null && feed.lastQuoteReceiptMs === null) {
+      return 'DELAYED';
+    }
+
+    const nowMs = Date.now();
+    const freshMs = getFreshThresholdMs();
+    const delayedMs = getDelayedThresholdMs();
+    const timeoutMs = getHeartbeatTimeoutMs();
+
+    const heartbeatAt = this.getHeartbeatAtMs(feed);
+    if (heartbeatAt !== null && nowMs - heartbeatAt > timeoutMs) {
+      return 'DISCONNECTED';
+    }
+
+    // Measure genuine source event age (TRADE / OANDA_PRICE / EXNESS_BRIDGE).
+    // If only quote updates arrived and no genuine trade with timestamp arrived yet, evaluate quote age vs timeout.
+    const genuineAgeMs =
+      feed.lastSourceTimestampMs !== null ? Math.max(0, nowMs - feed.lastSourceTimestampMs) : null;
+    const quoteAgeMs =
+      feed.lastQuoteReceiptMs !== null ? Math.max(0, nowMs - feed.lastQuoteReceiptMs) : null;
+
+    if (!useOanda && quoteAgeMs !== null && quoteAgeMs > timeoutMs && (genuineAgeMs === null || genuineAgeMs > timeoutMs)) {
+      return 'DISCONNECTED';
+    }
+
+    const effectiveAgeMs = genuineAgeMs ?? quoteAgeMs ?? 0;
+    if (effectiveAgeMs > delayedMs) return 'STALE';
+    if (effectiveAgeMs > freshMs) return 'DELAYED';
+    // Even if last quote was recent, if no genuine trade has arrived yet on a trade-based source, cannot be FRESH
+    if (genuineAgeMs === null) return 'DELAYED';
+    return 'FRESH';
+  }
+
+  private describeStatusReason(feed: InstrumentFeedRuntime, status: FeedStatus, nowMs: number): string {
+    const useOanda = this.shouldUseOandaForFeed(feed);
+    const oStatus = oandaClient.getStatusSummary();
+    if (status === 'DISCONNECTED') {
+      if (!this.chartObservationEnabled) return 'Chart observation feed paused by owner';
+      if (useOanda && oStatus.errorMessage) return oStatus.errorMessage;
+      if (useOanda && !oStatus.streamConnected) return `OANDA stream ${oStatus.connectionState.toLowerCase()}`;
+      if (!this.binanceConnected) return 'Upstream market stream disconnected';
+      return 'Stream unavailable or heartbeat timeout';
+    }
+    if (status === 'RECONNECTING') {
+      return oStatus.errorMessage || 'Reconnecting upstream stream with backoff';
+    }
+    const refTs = feed.lastSourceTimestampMs;
+    const ageMs = refTs !== null ? Math.max(0, nowMs - refTs) : null;
+    if (status === 'FRESH') {
+      return ageMs !== null
+        ? `Genuine event age ${ageMs}ms (<= ${getFreshThresholdMs()}ms)`
+        : 'Fresh';
+    }
+    if (status === 'DELAYED') {
+      return ageMs !== null
+        ? `Genuine event age ${ageMs}ms (> ${getFreshThresholdMs()}ms threshold)`
+        : 'Awaiting first timestamped trade/price event';
+    }
+    return ageMs !== null
+      ? `Genuine event age ${Math.round(ageMs / 100) / 10}s (> ${getDelayedThresholdMs() / 1000}s stale threshold)`
+      : 'Stale price feed';
   }
 
   private evaluateStaleStates(): void {
     const nowMs = Date.now();
     for (const feed of this.feeds.values()) {
-      // Prune 60s window continuously even when no ticks arrive
       const cutoff = nowMs - 60000;
       while (feed.tickTimestamps60s.length > 0 && feed.tickTimestamps60s[0] < cutoff) {
         feed.tickTimestamps60s.shift();
+      }
+      while (feed.quoteTimestamps60s.length > 0 && feed.quoteTimestamps60s[0] < cutoff) {
+        feed.quoteTimestamps60s.shift();
+      }
+      while (feed.tradeTimestamps60s.length > 0 && feed.tradeTimestamps60s[0] < cutoff) {
+        feed.tradeTimestamps60s.shift();
       }
 
       const nextStatus = this.computeInstrumentStatus(feed);
       if (nextStatus !== feed.lastEmittedStatus) {
         feed.lastEmittedStatus = nextStatus;
-        const ageSec = feed.lastTickReceivedAtMs
-          ? Math.round((nowMs - feed.lastTickReceivedAtMs) / 1000)
-          : null;
-        const reason =
-          nextStatus === 'LIVE'
-            ? 'Live ticks receiving within threshold'
-            : nextStatus === 'DELAYED'
-              ? `No tick received for ${ageSec ?? '>5'}s (stale threshold ${STALE_DELAYED_MS / 1000}s)`
-              : !this.gatewayConnected
-                ? 'Demo broker gateway disconnected'
-                : !this.upstreamConnected
-                  ? 'Upstream market stream disconnected'
-                  : `No ticks received for ${ageSec ?? '>20'}s`;
-
         this.emit('feedStatus', {
           instrumentId: feed.instrument.id,
           status: nextStatus,
-          reason,
+          reason: this.describeStatusReason(feed, nextStatus, nowMs),
           serverTimeMs: nowMs,
           lastTickReceivedAtMs: feed.lastTickReceivedAtMs,
+          lastQuoteReceiptMs: feed.lastQuoteReceiptMs,
+          lastSourceTimestampMs: feed.lastSourceTimestampMs,
+          heartbeatAtMs: this.getHeartbeatAtMs(feed),
           ticksLast60s: feed.tickTimestamps60s.length,
+          quoteCount60s: feed.quoteTimestamps60s.length,
+          tradeCount60s: feed.tradeTimestamps60s.length,
+          oandaStatus: oandaClient.getStatusSummary(),
+          thresholds: getFeedThresholds(),
         });
       }
     }
@@ -494,112 +1557,167 @@ class MarketDataFeedHub extends EventEmitter {
   public async ensureHistoricalBars(
     instrument: InstrumentSpec,
     timeframe: Timeframe,
-    limit = 140
+    limit = 140,
+    forceRefresh = false
   ): Promise<CandleBar[]> {
     let feed = this.feeds.get(instrument.id);
     if (!feed) {
-      this.syncInstruments([instrument], this.gatewayConnected);
+      this.syncInstruments([instrument], this.gatewayConnected, this.chartObservationEnabled);
       feed = this.feeds.get(instrument.id)!;
     }
 
-    const mapping = feed.mapping;
-    if (!mapping || instrument.status !== 'Active' || !isChecklistComplete(instrument)) {
+    if (instrument.status !== 'Active' || !isChecklistComplete(instrument)) {
       return [];
     }
 
+    const useOanda = this.shouldUseOandaForFeed(feed);
+    const tfSec = TIMEFRAME_SECONDS[timeframe];
+    const currentBucket = Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec;
     const existing = feed.barsByTf.get(timeframe);
-    if (existing && existing.length >= limit) {
-      // Check if the latest bar's bucket is aligned with current UTC bucket; if a new bucket started while idle, fetch fresh or roll
-      const tfSec = TIMEFRAME_SECONDS[timeframe];
-      const currentBucket = Math.floor(Math.floor(Date.now() / 1000) / tfSec) * tfSec;
+    const meta = feed.validatedMetaByTf.get(timeframe);
+
+    if (!forceRefresh && existing && existing.length >= Math.min(limit, 30) && meta) {
       const last = existing[existing.length - 1];
-      if (currentBucket - last.time <= tfSec * 2) {
+      if (currentBucket - last.time <= tfSec) {
+        computeNormalizedRelativeVolume(existing, timeframe);
         return existing.slice(-limit);
       }
     }
 
+    let rawBars: CandleBar[] = [];
     const fetchLimit = Math.max(limit, 140);
-    const interval = BINANCE_INTERVAL[timeframe];
-    const url = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(
-      mapping.sourceSymbol
-    )}&interval=${encodeURIComponent(interval)}&limit=${fetchLimit}`;
+    const is24x7 = instrument.assetClass === 'Crypto';
 
-    const res = await fetch(url);
-    if (!res.ok) {
-      throw new Error(`Upstream klines request failed (${res.status}) for ${mapping.sourceSymbol}.`);
+    if (useOanda) {
+      if (
+        !oandaClient.isAuthenticated() ||
+        !feed.oandaSymbol ||
+        !oandaClient.isInstrumentEligible(feed.oandaSymbol)
+      ) {
+        const oStatus = oandaClient.getStatusSummary();
+        throw new Error(
+          oStatus.errorMessage ||
+            `OANDA v20 data unavailable for ${instrument.requestedLabel} (${oStatus.connectionState}).`
+        );
+      }
+      rawBars = (await oandaClient.fetchHistoricalCandles(feed.oandaSymbol, timeframe, fetchLimit)).map(
+        (b) => ({
+          ...b,
+          volumeSourceType: 'BROKER_TICK_VOLUME' as const,
+          volumeAvailable: true,
+          brokerTickVolume: b.volume,
+          exchangeVolume: null,
+        })
+      );
+    } else {
+      const mapping = feed.mapping;
+      if (!mapping) return [];
+      const interval = BINANCE_INTERVAL[timeframe];
+      const url = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(
+        mapping.sourceSymbol
+      )}&interval=${encodeURIComponent(interval)}&limit=${fetchLimit}`;
+
+      const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
+      if (!res.ok) {
+        throw new Error(`Upstream klines request failed (${res.status}) for ${mapping.sourceSymbol}.`);
+      }
+
+      const rawKlines = (await res.json()) as Array<
+        [number, string, string, string, string, string, number, string, number, ...unknown[]]
+      >;
+
+      const nowMs = Date.now();
+      rawBars = rawKlines.map((k) => {
+        const timeSec = Math.floor(k[0] / 1000);
+        const startMs = timeSec * 1000;
+        const endMs = (timeSec + tfSec) * 1000;
+        const vol = roundTo(Number(k[5]), 6);
+        const numTrades = typeof k[8] === 'number' ? k[8] : undefined;
+        return {
+          time: timeSec,
+          startTimestampMs: startMs,
+          endTimestampMs: endMs,
+          open: roundTo(Number(k[1]), mapping.decimals),
+          high: roundTo(Number(k[2]), mapping.decimals),
+          low: roundTo(Number(k[3]), mapping.decimals),
+          close: roundTo(Number(k[4]), mapping.decimals),
+          volume: vol,
+          volumeSourceType: 'EXCHANGE_TRADE_VOLUME' as const,
+          volumeAvailable: true,
+          exchangeVolume: vol,
+          brokerTickVolume: null,
+          tradeCount: numTrades,
+          source: 'PUBLIC_PROXY_TRADE',
+          priceComponent: 'TRADE',
+          completionStatus: endMs <= nowMs ? 'COMPLETED' : 'FORMING',
+        };
+      });
     }
 
-    const rawKlines = (await res.json()) as Array<
-      [number, string, string, string, string, string, ...unknown[]]
-    >;
+    // Merge genuine last trade/broker price if it belongs to active or newly-started UTC interval
+    const lastPriceEventTs = useOanda
+      ? feed.lastTick?.sourceTimestampMs ?? null
+      : feed.lastTrade?.sourceTimestampMs ?? null;
+    const lastPriceVal = useOanda
+      ? feed.lastTick?.mid ?? null
+      : feed.lastTrade?.price ?? null;
 
-    const bars: CandleBar[] = rawKlines.map((k) => ({
-      time: Math.floor(k[0] / 1000),
-      open: roundTo(Number(k[1]), mapping.decimals),
-      high: roundTo(Number(k[2]), mapping.decimals),
-      low: roundTo(Number(k[3]), mapping.decimals),
-      close: roundTo(Number(k[4]), mapping.decimals),
-      volume: roundTo(Number(k[5]), 4),
-    }));
-
-    // If a live tick has already arrived more recently than the kline snapshot, merge it cleanly
-    if (feed.lastTick && bars.length > 0) {
-      const tfSec = TIMEFRAME_SECONDS[timeframe];
-      const tickBucket = Math.floor(Math.floor(feed.lastTick.sourceTimestampMs / 1000) / tfSec) * tfSec;
-      const last = bars[bars.length - 1];
+    if (lastPriceEventTs !== null && lastPriceVal !== null && rawBars.length > 0) {
+      const tickBucket = Math.floor(Math.floor(lastPriceEventTs / 1000) / tfSec) * tfSec;
+      const last = rawBars[rawBars.length - 1];
       if (tickBucket === last.time) {
-        last.high = Math.max(last.high, feed.lastTick.mid);
-        last.low = Math.min(last.low, feed.lastTick.mid);
-        last.close = feed.lastTick.mid;
+        last.high = Math.max(last.high, lastPriceVal);
+        last.low = Math.min(last.low, lastPriceVal);
+        last.close = lastPriceVal;
+        last.completionStatus =
+          (last.endTimestampMs ?? (last.time + tfSec) * 1000) > Date.now()
+            ? 'FORMING'
+            : 'COMPLETED';
       } else if (tickBucket > last.time) {
-        bars.push({
+        last.completionStatus = 'COMPLETED';
+        const initialVol = useOanda ? 1 : feed.lastTrade?.qty ?? 0;
+        rawBars.push({
           time: tickBucket,
-          open: feed.lastTick.mid,
-          high: feed.lastTick.mid,
-          low: feed.lastTick.mid,
-          close: feed.lastTick.mid,
-          volume: feed.lastTick.tradeQty,
+          startTimestampMs: tickBucket * 1000,
+          endTimestampMs: (tickBucket + tfSec) * 1000,
+          open: lastPriceVal,
+          high: lastPriceVal,
+          low: lastPriceVal,
+          close: lastPriceVal,
+          volume: initialVol,
+          volumeSourceType: useOanda ? 'BROKER_TICK_VOLUME' : 'EXCHANGE_TRADE_VOLUME',
+          volumeAvailable: true,
+          exchangeVolume: useOanda ? null : initialVol,
+          brokerTickVolume: useOanda ? 1 : null,
+          tradeCount: useOanda ? 0 : 1,
+          tickCount: 1,
+          source: useOanda ? 'OANDA_V20_MID' : 'PUBLIC_PROXY_TRADE',
+          priceComponent: useOanda ? 'MID' : 'TRADE',
+          completionStatus: 'FORMING',
         });
       }
     }
 
-    this.enrichCabMetrics(bars);
-    feed.barsByTf.set(timeframe, bars);
-    return bars.slice(-limit);
+    const validated = validateAndNormalizeBars(rawBars, timeframe, is24x7);
+    computeNormalizedRelativeVolume(validated.bars, timeframe);
+    feed.barsByTf.set(timeframe, validated.bars);
+    feed.validatedMetaByTf.set(timeframe, {
+      missingHistoricalIntervals: validated.missingHistoricalIntervals,
+      candleOrderingValid: validated.candleOrderingValid,
+      duplicateCandlesRemoved: validated.duplicateCandlesRemoved,
+      syncedAtMs: Date.now(),
+    });
+
+    return validated.bars.slice(-limit);
   }
 
-  private enrichCabMetrics(bars: CandleBar[]): void {
-    for (let i = 0; i < bars.length; i++) {
-      const startLookback = Math.max(0, i - 20);
-      const windowBars = bars.slice(startLookback, i);
-      if (windowBars.length >= 5) {
-        const avgVol = windowBars.reduce((acc, b) => acc + b.volume, 0) / windowBars.length;
-        const avgSpread =
-          windowBars.reduce((acc, b) => acc + (b.high - b.low), 0) / windowBars.length;
-        bars[i].relativeVolume = roundTo(bars[i].volume / Math.max(avgVol, 1e-6), 2);
-        bars[i].spreadRatio = roundTo(
-          (bars[i].high - bars[i].low) / Math.max(avgSpread, 1e-6),
-          2
-        );
-        if (
-          i < bars.length - 1 &&
-          bars[i].close < bars[i].open &&
-          (bars[i].relativeVolume ?? 1) >= 1.85 &&
-          (bars[i].spreadRatio ?? 1) >= 1.45
-        ) {
-          bars[i].isCabCandidate = true;
-          bars[i].cabDirection = 'BULLISH_CLIMAX';
-        }
-      } else {
-        bars[i].relativeVolume = 1.0;
-        bars[i].spreadRatio = 1.0;
-      }
-    }
-  }
-
-  public getTelemetry(instrument: InstrumentSpec): FeedTelemetry {
+  public getTelemetry(instrument: InstrumentSpec, timeframe: Timeframe = 'M1'): FeedTelemetry {
     const feed = this.feeds.get(instrument.id);
     const mapping = feed?.mapping ?? SOURCE_SYMBOL_MAP[instrument.requestedLabel] ?? null;
+    const oandaSymbol = feed?.oandaSymbol ?? OANDA_INSTRUMENT_MAP[instrument.requestedLabel] ?? null;
+    const oStatus = oandaClient.getStatusSummary();
+    const oandaEligible = Boolean(oandaSymbol && oandaClient.isInstrumentEligible(oandaSymbol));
+    const useOanda = feed ? this.shouldUseOandaForFeed(feed) : false;
 
     const nowMs = Date.now();
     if (feed) {
@@ -607,25 +1725,126 @@ class MarketDataFeedHub extends EventEmitter {
       while (feed.tickTimestamps60s.length > 0 && feed.tickTimestamps60s[0] < cutoff) {
         feed.tickTimestamps60s.shift();
       }
+      while (feed.quoteTimestamps60s.length > 0 && feed.quoteTimestamps60s[0] < cutoff) {
+        feed.quoteTimestamps60s.shift();
+      }
+      while (feed.tradeTimestamps60s.length > 0 && feed.tradeTimestamps60s[0] < cutoff) {
+        feed.tradeTimestamps60s.shift();
+      }
     }
 
     const status = feed ? this.computeInstrumentStatus(feed) : 'DISCONNECTED';
+    const providerType: FeedTelemetry['providerType'] = feed?.exnessBridgeActive
+      ? 'EXNESS_BRIDGE'
+      : useOanda
+        ? 'OANDA_V20'
+        : 'PUBLIC_PROXY';
+
+    const dataClassification: FeedTelemetry['dataClassification'] =
+      providerType === 'EXNESS_BRIDGE'
+        ? 'EXNESS_BROKER'
+        : providerType === 'OANDA_V20'
+          ? 'OANDA_REFERENCE'
+          : 'PROXY_DATA';
+
+    const isProxyData = dataClassification === 'PROXY_DATA';
+    const proxyWarningLabel = isProxyData ? 'PROXY DATA — NOT BROKER DATA' : null;
+
+    const envLabel = oStatus.environment === 'live' ? 'Live' : 'Practice';
+    const actualSource = feed?.exnessBridgeActive
+      ? `Exness Demo Bridge (${instrument.brokerSymbol})`
+      : useOanda
+        ? oStatus.streamConnected
+          ? `OANDA v20 ${envLabel} (${oandaSymbol})`
+          : `OANDA v20 ${envLabel} (${oandaSymbol}) — ${oStatus.connectionState}`
+        : oStatus.configured && oStatus.authenticated && oandaSymbol && !oandaEligible
+          ? `${mapping?.proxyDisplayLabel ?? 'PROXY'} (${oandaSymbol} Ineligible on OANDA)`
+          : mapping
+            ? `${mapping.proxyDisplayLabel}`
+            : 'No Upstream Feed Mapped (Unverified Instrument)';
+
+    const chartReferenceLabel =
+      providerType === 'OANDA_V20'
+        ? `OANDA v20 ${envLabel} (${oandaSymbol}) · Midpoint Reference`
+        : providerType === 'EXNESS_BRIDGE'
+          ? `Exness Demo Bridge (${instrument.brokerSymbol})`
+          : mapping
+            ? `${mapping.proxyDisplayLabel} · PROXY DATA — NOT BROKER DATA`
+            : 'Unmapped Instrument';
+
+    const exnessConnected = Boolean(feed?.exnessBridgeActive || this.gatewayConnected);
+    const executionBrokerLabel = exnessConnected
+      ? `Exness Demo Bridge: CONNECTED (${instrument.brokerSymbol})`
+      : `EXNESS BRIDGE: DISCONNECTED (${instrument.brokerSymbol} unverified)`;
+
+    const genuineSourceAgeMs =
+      feed?.lastSourceTimestampMs !== null && feed?.lastSourceTimestampMs !== undefined
+        ? Math.max(0, nowMs - feed.lastSourceTimestampMs)
+        : null;
+    const refTs = feed?.lastSourceTimestampMs ?? feed?.lastQuoteReceiptMs ?? null;
+    const lastDataAgeMs = refTs !== null ? Math.max(0, nowMs - refTs) : null;
+    const tfMeta = feed?.validatedMetaByTf.get(timeframe);
+
+    const heartbeatAtMs = feed ? this.getHeartbeatAtMs(feed) : this.binanceLastHeartbeatMs;
+    const heartbeatAgeMs = heartbeatAtMs !== null ? Math.max(0, nowMs - heartbeatAtMs) : null;
+
+    const volumeSourceType: VolumeSourceType =
+      providerType === 'OANDA_V20' || providerType === 'EXNESS_BRIDGE'
+        ? 'BROKER_TICK_VOLUME'
+        : mapping
+          ? 'EXCHANGE_TRADE_VOLUME'
+          : 'UNAVAILABLE';
+
+    const volumeAvailable =
+      volumeSourceType === 'EXCHANGE_TRADE_VOLUME'
+        ? Boolean(feed?.lastTrade || (feed?.barsByTf.get(timeframe)?.length ?? 0) > 0)
+        : volumeSourceType === 'BROKER_TICK_VOLUME';
 
     return {
-      actualSource: feed?.exnessBridgeActive
-        ? 'Exness Demo Bridge (Direct Push)'
-        : mapping
-          ? `${mapping.sourceName} · Exness MT5 Bridge: Not Connected`
-          : 'No Upstream Feed Mapped (Unverified Instrument)',
-      exnessBridgeConnected: Boolean(feed?.exnessBridgeActive),
-      upstreamConnected: this.upstreamConnected,
+      providerType,
+      dataClassification,
+      isProxyData,
+      proxyWarningLabel,
+      actualSource,
+      chartReferenceLabel,
+      executionBrokerLabel,
+      exnessBridgeConnected: exnessConnected,
+      upstreamConnected: useOanda ? oStatus.streamConnected : this.binanceConnected,
+      oandaStatus: oStatus,
+      oandaInstrumentEligible: oandaEligible,
+      oandaSymbol,
       feedStatus: status,
+      lastQuote: feed?.lastQuote ?? null,
+      lastTrade: feed?.lastTrade ?? null,
+      quoteCount60s: feed?.quoteTimestamps60s.length ?? 0,
+      tradeCount60s: feed?.tradeTimestamps60s.length ?? 0,
+      totalQuoteEvents: feed?.totalQuoteEvents ?? 0,
+      totalTradeEvents: feed?.totalTradeEvents ?? 0,
+      volumeSourceType,
+      volumeAvailable,
       lastTickReceivedAtMs: feed?.lastTickReceivedAtMs ?? null,
+      lastQuoteReceiptMs: feed?.lastQuoteReceiptMs ?? null,
       lastSourceTimestampMs: feed?.lastSourceTimestampMs ?? null,
+      lastGenuineSourceEventAgeMs: genuineSourceAgeMs,
+      lastProcessedAtMs: feed?.lastProcessedAtMs ?? null,
+      lastDataAgeMs,
+      lastProviderToBackendDelayMs: feed?.lastProviderToBackendDelayMs ?? null,
+      lastBackendProcessingDelayMs: feed?.lastBackendProcessingDelayMs ?? null,
+      heartbeatAtMs,
+      heartbeatAgeMs,
       ticksLast60s: feed?.tickTimestamps60s.length ?? 0,
-      staleThresholdMs: STALE_DELAYED_MS,
-      disconnectThresholdMs: STALE_DISCONNECTED_MS,
-      candlePriceBasis: 'MID_AND_TRADE',
+      freshThresholdMs: getFreshThresholdMs(),
+      delayedThresholdMs: getDelayedThresholdMs(),
+      staleThresholdMs: getDelayedThresholdMs(),
+      disconnectThresholdMs: getHeartbeatTimeoutMs(),
+      candlePriceBasis: providerType === 'PUBLIC_PROXY' ? 'EXCHANGE_TRADE' : 'MIDPOINT',
+      missingHistoricalIntervals: tfMeta?.missingHistoricalIntervals ?? 0,
+      candleOrderingValid: tfMeta?.candleOrderingValid ?? true,
+      duplicateCandlesRemoved: tfMeta?.duplicateCandlesRemoved ?? 0,
+      rejectedDuplicates: feed?.rejectedDuplicates ?? 0,
+      rejectedOutOfOrder: feed?.rejectedOutOfOrder ?? 0,
+      rejectedInvalid: feed?.rejectedInvalid ?? 0,
+      reconciliation: feed?.reconciliation ?? null,
       recentTicks: feed ? [...feed.recentTicks] : [],
     };
   }
@@ -647,12 +1866,18 @@ class MarketDataFeedHub extends EventEmitter {
   }> {
     const bars = await this.ensureHistoricalBars(instrument, timeframe, limit);
     if (bars.length > 0) {
-      this.enrichCabMetrics(bars);
+      computeNormalizedRelativeVolume(bars, timeframe);
     }
 
     const feed = this.feeds.get(instrument.id);
-    const telemetry = this.getTelemetry(instrument);
+    const telemetry = this.getTelemetry(instrument, timeframe);
     const nowMs = Date.now();
+
+    const volumeSource = telemetry.exnessBridgeConnected
+      ? 'Broker Tick Volume (Exness Demo Bridge)'
+      : telemetry.providerType === 'OANDA_V20'
+        ? `Broker Tick Volume (OANDA v20 ${telemetry.oandaStatus.environment === 'live' ? 'Live' : 'Practice'})`
+        : feed?.mapping?.volumeBasis ?? 'Volume Unavailable';
 
     return {
       bars,
@@ -660,18 +1885,13 @@ class MarketDataFeedHub extends EventEmitter {
       lastSeq: feed?.seq ?? 0,
       serverTimeIso: new Date(nowMs).toISOString(),
       serverTimeMs: nowMs,
-      volumeSource: telemetry.exnessBridgeConnected
-        ? 'Tick Volume (Exness Demo Bridge)'
-        : feed?.mapping?.volumeBasis ?? instrument.volumeBasis,
-      dataGaps: 0,
-      isStale: telemetry.feedStatus !== 'LIVE',
+      volumeSource,
+      dataGaps: telemetry.missingHistoricalIntervals,
+      isStale: telemetry.feedStatus !== 'FRESH',
       telemetry,
     };
   }
 
-  /**
-   * Synchronous read from cached bars (used by CAB scanner after historical bars are warmed).
-   */
   public getCachedSeries(
     instrument: InstrumentSpec,
     timeframe: Timeframe,
@@ -690,10 +1910,16 @@ class MarketDataFeedHub extends EventEmitter {
     const feed = this.feeds.get(instrument.id);
     const bars = feed?.barsByTf.get(timeframe)?.slice(-limit) ?? [];
     if (bars.length > 0) {
-      this.enrichCabMetrics(bars);
+      computeNormalizedRelativeVolume(bars, timeframe);
     }
-    const telemetry = this.getTelemetry(instrument);
+    const telemetry = this.getTelemetry(instrument, timeframe);
     const nowMs = Date.now();
+
+    const volumeSource = telemetry.exnessBridgeConnected
+      ? 'Broker Tick Volume (Exness Demo Bridge)'
+      : telemetry.providerType === 'OANDA_V20'
+        ? `Broker Tick Volume (OANDA v20 ${telemetry.oandaStatus.environment === 'live' ? 'Live' : 'Practice'})`
+        : feed?.mapping?.volumeBasis ?? 'Volume Unavailable';
 
     return {
       bars,
@@ -701,11 +1927,9 @@ class MarketDataFeedHub extends EventEmitter {
       lastSeq: feed?.seq ?? 0,
       serverTimeIso: new Date(nowMs).toISOString(),
       serverTimeMs: nowMs,
-      volumeSource: telemetry.exnessBridgeConnected
-        ? 'Tick Volume (Exness Demo Bridge)'
-        : feed?.mapping?.volumeBasis ?? instrument.volumeBasis,
-      dataGaps: 0,
-      isStale: telemetry.feedStatus !== 'LIVE',
+      volumeSource,
+      dataGaps: telemetry.missingHistoricalIntervals,
+      isStale: telemetry.feedStatus !== 'FRESH',
       telemetry,
     };
   }

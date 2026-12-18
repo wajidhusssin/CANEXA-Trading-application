@@ -5,6 +5,7 @@ import type {
   DemoPosition,
   TradeJournalEntry,
 } from '../types/cabnexa';
+import { formatNyDateTime, formatUtcHms } from '../utils/timezone';
 
 interface ScannerViewProps {
   setups: CabSetupDecision[];
@@ -94,7 +95,7 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
                     {setup.symbol} · {setup.timeframe} · {setup.direction}
                   </div>
                   <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                    {setup.id} · {setup.volumeBasis}
+                    {setup.id} · {setup.volumeBasis} · {formatNyDateTime(setup.detectedAt)} ({formatUtcHms(setup.detectedAt, true)})
                   </div>
                 </div>
                 <div className="text-right font-mono">
@@ -139,6 +140,12 @@ export const ScannerView: React.FC<ScannerViewProps> = ({
               <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                 {setup.explanation}
               </p>
+
+              {setup.sizingBlockedReason && (
+                <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-900/50 text-[11px] font-mono text-amber-800 dark:text-amber-300">
+                  Sizing Blocked: {setup.sizingBlockedReason}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800 text-xs">
                 <div className="flex items-center gap-1.5 font-mono text-[11px]">
@@ -437,7 +444,7 @@ export const JournalView: React.FC<JournalViewProps> = ({ journal }) => {
                 <span className="text-slate-500">Score {entry.qualityScore}/100</span>
               </div>
               <span className="font-mono text-slate-500 dark:text-slate-400">
-                {new Date(entry.timestamp).toLocaleString()} · {entry.strategyVersion}
+                {formatNyDateTime(entry.timestamp)} ({formatUtcHms(entry.timestamp, true)}) · {entry.strategyVersion}
               </span>
             </div>
 

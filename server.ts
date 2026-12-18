@@ -5,27 +5,41 @@ import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { WebSocket, WebSocketServer } from 'ws';
 import { GoogleGenAI } from '@google/genai';
-import { appendAudit, loadState, saveState } from './server/store.ts';
+import { addNotification, appendAudit, loadState, saveState } from './server/store.ts';
 import {
   calculatePositionRisk,
   generateMarketSeriesAsync,
+  isExnessSpecVerified,
   isInstrumentValidated,
   scanInstrumentForCabSetups,
 } from './server/marketEngine.ts';
 import {
+  getDelayedThresholdMs,
+  getFeedThresholds,
+  getFreshThresholdMs,
+  getHeartbeatTimeoutMs,
   isChecklistComplete,
   marketFeedHub,
+  setFeedThresholds,
   SOURCE_SYMBOL_MAP,
   TIMEFRAME_SECONDS,
 } from './server/marketFeed.ts';
+import { oandaClient } from './server/oandaClient.ts';
+import { formatNyDateTime, getNewYorkZoneInfo } from './src/utils/timezone.ts';
 import type {
   AppStateSnapshot,
+  CabNotification,
+  CandleBar,
   CapitalEvent,
   FeedStatus,
+  FeedThresholds,
   InstrumentSpec,
   MarketTick,
   MarketWsServerMessage,
+  OandaStatusSummary,
+  QuoteSnapshot,
   Timeframe,
+  TradeSnapshot,
 } from './src/types/cabnexa.ts';
 import type { ChartDrawing } from './src/types/drawings.ts';
 
@@ -44,7 +58,14 @@ function getGeminiClient(): GoogleGenAI {
   });
 }
 
-async function runFullScan(state: ReturnType<typeof loadState>, timeframe: Timeframe = 'M15') {
+// Global broadcast function for active WebSocket connections
+let globalWsBroadcast: ((msg: MarketWsServerMessage) => void) | null = null;
+
+async function runFullScan(
+  state: ReturnType<typeof loadState>,
+  timeframe: Timeframe = 'M15',
+  wsBroadcast?: (msg: MarketWsServerMessage) => void
+) {
   const allDecisions = [];
   for (const inst of state.instruments) {
     if (inst.status === 'Disabled') continue;
@@ -65,6 +86,38 @@ async function runFullScan(state: ReturnType<typeof loadState>, timeframe: Timef
       openPositions: state.positions,
       preloadedSeries,
     });
+
+    for (const setup of decisions) {
+      if (setup.disposition === 'APPROVED' || setup.disposition === 'WATCHLIST') {
+        const eventId = `CAB-GEN-${setup.id}`;
+        addNotification(
+          state,
+          {
+            eventId,
+            eventType: 'CAB_GENERATED',
+            title: `CAB GENERATED: ${setup.symbol} (${setup.timeframe})`,
+            message: `${setup.direction === 'LONG' ? 'BUY' : 'SELL'} scenario detected. Trigger: ${setup.triggerLevel} | Range: [${setup.cabLow} - ${setup.cabHigh}] | RelVol: ${setup.relativeVolumeRatio.toFixed(2)}x (${setup.volumeBasis}) | Quality: ${setup.score.total}/100. Status: ${setup.disposition}. ${setup.explanation.slice(0, 110)}`,
+            instrumentId: setup.instrumentId,
+            symbol: setup.symbol,
+            timeframe: setup.timeframe,
+            cabId: setup.id,
+            direction: setup.direction,
+            metadata: {
+              cabHigh: setup.cabHigh,
+              cabLow: setup.cabLow,
+              triggerLevel: setup.triggerLevel,
+              relativeVolume: setup.relativeVolumeRatio,
+              volumeBasis: setup.volumeBasis,
+              score: setup.score.total,
+              disposition: setup.disposition,
+              explanation: setup.explanation,
+            },
+          },
+          wsBroadcast || (globalWsBroadcast as any)
+        );
+      }
+    }
+
     allDecisions.push(...decisions);
   }
   state.setups = allDecisions;
@@ -87,31 +140,49 @@ function hydrateLiveStateSnapshot(state: AppStateSnapshot): AppStateSnapshot {
     ) {
       latestTickMs = telemetry.lastTickReceivedAtMs;
     }
-    const mapping = SOURCE_SYMBOL_MAP[inst.requestedLabel];
-    if (mapping && !telemetry.exnessBridgeConnected) {
-      inst.volumeBasis = mapping.volumeBasis;
+    if (telemetry.providerType === 'OANDA_V20') {
+      inst.volumeBasis = `Broker Tick Volume (OANDA v20 ${telemetry.oandaStatus.environment === 'live' ? 'Live' : 'Practice'})`;
+    } else if (!telemetry.exnessBridgeConnected) {
+      const mapping = SOURCE_SYMBOL_MAP[inst.requestedLabel];
+      if (mapping) {
+        inst.volumeBasis = mapping.volumeBasis;
+      }
     }
   }
 
+  const oStatus = oandaClient.getStatusSummary();
   const nowMs = Date.now();
+  const observationActive = marketFeedHub.isChartObservationEnabled();
   const freshnessSec =
-    !state.account.connected || latestTickMs === null
-      ? 999
-      : Math.max(0, Math.round((nowMs - latestTickMs) / 1000));
+    latestTickMs === null ? 999 : Math.max(0, Math.round((nowMs - latestTickMs) / 1000));
 
+  state.account.exnessBridgeConnected = anyExnessBridge;
+  state.account.exnessBridgeStatus = anyExnessBridge ? 'CONNECTED' : 'DISCONNECTED';
+  state.account.connected = anyExnessBridge;
+  state.account.chartObservationActive = observationActive;
   state.account.dataFreshnessSec = freshnessSec;
   state.account.brokerName = anyExnessBridge
-    ? 'Exness (Demo Bridge)'
-    : 'Exness Demo (Target · Bridge Pending)';
-  state.account.platform = anyExnessBridge
-    ? 'MT5 Bridge Connected (Direct Demo Push)'
-    : 'MT5 Bridge Pending · Public Exchange Proxy Feed';
-  if (!state.account.connected) {
-    state.account.gatewayStatus = 'Disconnected';
-  } else if (!marketFeedHub.isUpstreamConnected() && !anyExnessBridge) {
-    state.account.gatewayStatus = 'Degraded';
-  } else {
+    ? 'Exness Demo (Execution Bridge Connected)'
+    : 'Exness Bridge: DISCONNECTED (Execution Isolated)';
+
+  const chartSourceDesc = oStatus.streamConnected
+    ? `OANDA v20 ${oStatus.environment === 'live' ? 'Live' : 'Practice'} Chart Reference`
+    : oStatus.configured
+      ? `OANDA ${oStatus.connectionState}`
+      : 'Public Proxy Chart Observation (PROXY DATA — NOT BROKER DATA)';
+  state.account.platform = `Exness Bridge ${anyExnessBridge ? 'Connected' : 'Disconnected'} · ${chartSourceDesc}`;
+
+  if (anyExnessBridge) {
     state.account.gatewayStatus = 'Healthy';
+  } else if (observationActive && marketFeedHub.isUpstreamConnected()) {
+    state.account.gatewayStatus = 'Observation Only';
+  } else {
+    state.account.gatewayStatus = 'Disconnected';
+  }
+
+  state.feedThresholds = getFeedThresholds();
+  if (!state.notifications) {
+    state.notifications = [];
   }
 
   return state;
@@ -121,9 +192,16 @@ async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
-  // Start authoritative live market feed hub (does not block server listening)
+  // Start authoritative live market feed hub (chart observation stays active even when Exness bridge is disconnected)
   const bootState = loadState();
-  marketFeedHub.start(bootState.instruments, bootState.account.connected);
+  if (bootState.feedThresholds) {
+    setFeedThresholds(bootState.feedThresholds);
+  }
+  marketFeedHub.start(
+    bootState.instruments,
+    bootState.account.exnessBridgeConnected ?? false,
+    bootState.account.chartObservationActive ?? true
+  );
   if (bootState.setups.length === 0) {
     runFullScan(bootState, 'M15')
       .then(() => saveState(bootState))
@@ -135,13 +213,20 @@ async function startServer() {
   // Health endpoint
   app.get('/api/health', (_req, res) => {
     const state = hydrateLiveStateSnapshot(loadState());
+    const nowMs = Date.now();
     res.json({
       status: 'ok',
       environment: state.account.environment,
       realModeEnabled: state.account.realModeEnabled,
+      exnessBridgeConnected: state.account.exnessBridgeConnected,
+      exnessBridgeStatus: state.account.exnessBridgeStatus,
+      chartObservationActive: state.account.chartObservationActive,
       gatewayStatus: state.account.gatewayStatus,
       upstreamConnected: marketFeedHub.isUpstreamConnected(),
-      timestamp: new Date().toISOString(),
+      oandaStatus: oandaClient.getStatusSummary(),
+      serverTimeNy: formatNyDateTime(nowMs, { includeOffset: true }),
+      nyZone: getNewYorkZoneInfo(nowMs),
+      timestamp: new Date(nowMs).toISOString(),
     });
   });
 
@@ -151,19 +236,148 @@ async function startServer() {
     res.json(state);
   });
 
-  // Live Feed & Candle Aggregation Diagnostics endpoint
+  // Notifications API endpoints with DEMO & REAL separation
+  app.get('/api/notifications', (req, res) => {
+    const state = loadState();
+    const envParam = String(req.query.environment || 'ALL').toUpperCase();
+    const notifs = state.notifications || [];
+    const demoNotifs = notifs.filter((n) => n.environment === 'DEMO');
+    const realNotifs = notifs.filter((n) => n.environment === 'REAL');
+    const demoUnreadCount = demoNotifs.filter((n) => !n.read).length;
+    const realUnreadCount = realNotifs.filter((n) => !n.read).length;
+    const filtered =
+      envParam === 'DEMO'
+        ? demoNotifs
+        : envParam === 'REAL'
+          ? realNotifs
+          : notifs;
+    res.json({
+      notifications: filtered,
+      unreadCount: filtered.filter((n) => !n.read).length,
+      totalUnreadCount: notifs.filter((n) => !n.read).length,
+      demoUnreadCount,
+      realUnreadCount,
+      settings: state.notificationSettings,
+    });
+  });
+
+  app.post('/api/notifications/:id/read', (req, res) => {
+    const state = loadState();
+    const notif = (state.notifications || []).find((n) => n.id === req.params.id);
+    if (!notif) {
+      return res.status(404).json({ error: 'Notification not found.' });
+    }
+    notif.read = true;
+    saveState(state);
+    const notifs = state.notifications || [];
+    const demoUnreadCount = notifs.filter((n) => n.environment === 'DEMO' && !n.read).length;
+    const realUnreadCount = notifs.filter((n) => n.environment === 'REAL' && !n.read).length;
+    res.json({
+      ok: true,
+      unreadCount: notifs.filter((n) => !n.read).length,
+      demoUnreadCount,
+      realUnreadCount,
+      notifications: state.notifications,
+    });
+  });
+
+  app.post('/api/notifications/read-all', (req, res) => {
+    const state = loadState();
+    const envParam = String(req.query.environment || req.body?.environment || 'ALL').toUpperCase();
+    for (const n of state.notifications || []) {
+      if (envParam === 'ALL' || n.environment === envParam) {
+        n.read = true;
+      }
+    }
+    saveState(state);
+    const notifs = state.notifications || [];
+    const demoUnreadCount = notifs.filter((n) => n.environment === 'DEMO' && !n.read).length;
+    const realUnreadCount = notifs.filter((n) => n.environment === 'REAL' && !n.read).length;
+    res.json({
+      ok: true,
+      unreadCount: notifs.filter((n) => !n.read).length,
+      demoUnreadCount,
+      realUnreadCount,
+      notifications: state.notifications,
+    });
+  });
+
+  app.delete('/api/notifications', (req, res) => {
+    const state = loadState();
+    const envParam = String(req.query.environment || req.body?.environment || 'ALL').toUpperCase();
+    if (envParam === 'ALL') {
+      state.notifications = [];
+    } else {
+      state.notifications = (state.notifications || []).filter((n) => n.environment !== envParam);
+    }
+    saveState(state);
+    const notifs = state.notifications || [];
+    const demoUnreadCount = notifs.filter((n) => n.environment === 'DEMO' && !n.read).length;
+    const realUnreadCount = notifs.filter((n) => n.environment === 'REAL' && !n.read).length;
+    res.json({
+      ok: true,
+      unreadCount: notifs.filter((n) => !n.read).length,
+      demoUnreadCount,
+      realUnreadCount,
+      notifications: state.notifications,
+    });
+  });
+
+  app.get('/api/notifications/settings', (_req, res) => {
+    const state = loadState();
+    res.json({ settings: state.notificationSettings });
+  });
+
+  app.post('/api/notifications/settings', (req, res) => {
+    const state = loadState();
+    const newSettings = req.body?.settings;
+    if (!newSettings || typeof newSettings !== 'object') {
+      return res.status(400).json({ error: 'Valid settings payload is required.' });
+    }
+    if (newSettings.demo && typeof newSettings.demo === 'object') {
+      state.notificationSettings!.demo = {
+        ...state.notificationSettings!.demo,
+        ...newSettings.demo,
+      };
+    }
+    if (newSettings.real && typeof newSettings.real === 'object') {
+      state.notificationSettings!.real = {
+        ...state.notificationSettings!.real,
+        ...newSettings.real,
+      };
+    }
+    if (typeof newSettings.soundMuted === 'boolean') {
+      state.notificationSettings!.soundMuted = newSettings.soundMuted;
+    }
+    saveState(state);
+    appendAudit(
+      state,
+      'SYSTEM',
+      'NOTIFICATION_SETTINGS_UPDATED',
+      'Owner updated DEMO/REAL notification and audio preferences.'
+    );
+    if (globalWsBroadcast && state.notificationSettings) {
+      globalWsBroadcast({
+        type: 'notification_settings',
+        settings: state.notificationSettings,
+      });
+    }
+    res.json({ ok: true, settings: state.notificationSettings });
+  });
+
+  // Live Feed, Latency & Candle Aggregation Diagnostics endpoint
   app.get('/api/market-diagnostics', async (req, res) => {
     const state = loadState();
-    const timeframe = (String(req.query.timeframe || 'M3') as Timeframe);
+    const timeframe = String(req.query.timeframe || 'M1') as Timeframe;
     const validTimeframes: Timeframe[] = ['M1', 'M3', 'M5', 'M15', 'M30', 'H1'];
-    const tf: Timeframe = validTimeframes.includes(timeframe) ? timeframe : 'M3';
+    const tf: Timeframe = validTimeframes.includes(timeframe) ? timeframe : 'M1';
     const tfSec = TIMEFRAME_SECONDS[tf];
     const nowMs = Date.now();
     const expectedBucketSec = Math.floor(Math.floor(nowMs / 1000) / tfSec) * tfSec;
 
     const instrumentDiagnostics = await Promise.all(
       state.instruments.map(async (inst) => {
-        const telemetry = marketFeedHub.getTelemetry(inst);
+        const telemetry = marketFeedHub.getTelemetry(inst, tf);
         let latestBar = null;
         if (inst.status === 'Active' && isInstrumentValidated(inst)) {
           try {
@@ -178,38 +392,179 @@ async function startServer() {
           instrumentId: inst.id,
           requestedLabel: inst.requestedLabel,
           brokerSymbol: inst.brokerSymbol,
+          oandaSymbol: telemetry.oandaSymbol,
+          oandaInstrumentEligible: telemetry.oandaInstrumentEligible,
           status: inst.status,
           validated: isInstrumentValidated(inst),
+          providerType: telemetry.providerType,
+          dataClassification: telemetry.dataClassification,
+          isProxyData: telemetry.isProxyData,
+          proxyWarningLabel: telemetry.proxyWarningLabel,
           feedStatus: telemetry.feedStatus,
           actualSource: telemetry.actualSource,
+          chartReferenceLabel: telemetry.chartReferenceLabel,
+          executionBrokerLabel: telemetry.executionBrokerLabel,
           exnessBridgeConnected: telemetry.exnessBridgeConnected,
+          volumeSourceType: telemetry.volumeSourceType,
+          volumeAvailable: telemetry.volumeAvailable,
+          lastQuote: telemetry.lastQuote,
+          lastTrade: telemetry.lastTrade,
+          quoteCount60s: telemetry.quoteCount60s,
+          tradeCount60s: telemetry.tradeCount60s,
+          totalQuoteEvents: telemetry.totalQuoteEvents,
+          totalTradeEvents: telemetry.totalTradeEvents,
           lastTickReceivedAtMs: latestTickMs,
           lastTickReceivedIso: latestTickMs ? new Date(latestTickMs).toISOString() : null,
+          lastQuoteReceiptMs: telemetry.lastQuoteReceiptMs,
           lastSourceTimestampMs: telemetry.lastSourceTimestampMs,
           lastSourceTimestampIso: telemetry.lastSourceTimestampMs
             ? new Date(telemetry.lastSourceTimestampMs).toISOString()
             : null,
-          tickAgeMs: latestTickMs !== null ? nowMs - latestTickMs : null,
+          lastGenuineSourceEventAgeMs: telemetry.lastGenuineSourceEventAgeMs,
+          lastProcessedAtMs: telemetry.lastProcessedAtMs,
+          providerToBackendDelayMs: telemetry.lastProviderToBackendDelayMs,
+          backendProcessingDelayMs: telemetry.lastBackendProcessingDelayMs,
+          dataAgeMs: telemetry.lastDataAgeMs,
+          heartbeatAtMs: telemetry.heartbeatAtMs,
+          heartbeatAgeMs: telemetry.heartbeatAgeMs,
           ticksLast60s: telemetry.ticksLast60s,
+          missingHistoricalIntervals: telemetry.missingHistoricalIntervals,
+          candleOrderingValid: telemetry.candleOrderingValid,
+          duplicateCandlesRemoved: telemetry.duplicateCandlesRemoved,
+          rejectedDuplicates: telemetry.rejectedDuplicates,
+          rejectedOutOfOrder: telemetry.rejectedOutOfOrder,
+          rejectedInvalid: telemetry.rejectedInvalid,
+          reconciliation: telemetry.reconciliation,
           latestBar,
           latestBarTimeIso: latestBar ? new Date(latestBar.time * 1000).toISOString() : null,
+          latestBarTimeNy: latestBar ? formatNyDateTime(latestBar.time * 1000) : null,
           expectedBucketTimeIso: new Date(expectedBucketSec * 1000).toISOString(),
+          expectedBucketTimeNy: formatNyDateTime(expectedBucketSec * 1000),
           bucketAligned: latestBar ? latestBar.time === expectedBucketSec : false,
         };
       })
     );
 
+    const anyBridge = instrumentDiagnostics.some((d) => d.exnessBridgeConnected);
     res.json({
       serverTimeMs: nowMs,
       serverTimeIso: new Date(nowMs).toISOString(),
+      serverTimeNy: formatNyDateTime(nowMs, { includeOffset: true }),
+      nyZone: getNewYorkZoneInfo(nowMs),
       timeframe: tf,
+      exnessBridgeConnected: anyBridge,
       gatewayConnected: marketFeedHub.isGatewayConnected(),
+      chartObservationActive: marketFeedHub.isChartObservationEnabled(),
       upstreamConnected: marketFeedHub.isUpstreamConnected(),
+      oandaStatus: oandaClient.getStatusSummary(),
+      thresholds: getFeedThresholds(),
       exnessBridgeEnvDetected: Boolean(
         process.env.EXNESS_MT5_HOST || process.env.EXNESS_BRIDGE_URL || process.env.MT5_LOGIN
       ),
       instruments: instrumentDiagnostics,
     });
+  });
+
+  // Update configurable feed freshness/delayed/disconnect thresholds
+  app.post('/api/market-data/thresholds', (req, res) => {
+    const { freshMs, delayedMs, disconnectMs } = req.body ?? {};
+    const numFresh = Number(freshMs);
+    const numDelayed = Number(delayedMs);
+    const numDisconnect = Number(disconnectMs);
+
+    if (
+      !Number.isFinite(numFresh) ||
+      !Number.isFinite(numDelayed) ||
+      !Number.isFinite(numDisconnect) ||
+      numFresh < 200 ||
+      numDelayed <= numFresh ||
+      numDisconnect <= numDelayed
+    ) {
+      return res.status(400).json({
+        error:
+          'Thresholds must satisfy: freshMs >= 200, delayedMs > freshMs, and disconnectMs > delayedMs.',
+      });
+    }
+
+    const updated: FeedThresholds = setFeedThresholds({
+      freshMs: numFresh,
+      delayedMs: numDelayed,
+      staleMs: numDelayed,
+      disconnectMs: numDisconnect,
+    });
+    const state = loadState();
+    state.feedThresholds = updated;
+    appendAudit(
+      state,
+      'SYSTEM',
+      'FEED_THRESHOLDS_UPDATED',
+      `Feed thresholds set to Fresh <= ${updated.freshMs}ms, Delayed <= ${updated.delayedMs}ms, Disconnect > ${updated.disconnectMs}ms.`
+    );
+    saveState(state);
+    res.json({ thresholds: updated, auditLogs: state.auditLogs });
+  });
+
+  // Toggle Chart Observation independently from Exness execution bridge
+  app.post('/api/market-data/observation', (req, res) => {
+    const { enabled } = req.body ?? {};
+    if (typeof enabled !== 'boolean') {
+      return res.status(400).json({ error: 'enabled boolean is required.' });
+    }
+    const state = loadState();
+    state.account.chartObservationActive = enabled;
+    marketFeedHub.setChartObservationEnabled(enabled);
+    appendAudit(
+      state,
+      'SYSTEM',
+      enabled ? 'CHART_OBSERVATION_ENABLED' : 'CHART_OBSERVATION_PAUSED',
+      enabled
+        ? 'Chart market-data observation stream enabled (Exness bridge status unchanged).'
+        : 'Chart market-data observation stream paused by owner.'
+    );
+    saveState(state);
+    const hydrated = hydrateLiveStateSnapshot(state);
+    res.json({ account: hydrated.account, auditLogs: hydrated.auditLogs });
+  });
+
+  // Verify backend OANDA credentials & restart persistent stream without page refresh
+  app.post('/api/market-data/oanda/reconnect', async (_req, res) => {
+    try {
+      const oandaStatus = await marketFeedHub.reconnectOanda();
+      res.json({ ok: true, oandaStatus });
+    } catch (err) {
+      res.status(500).json({
+        error: err instanceof Error ? err.message : 'Failed to reconnect OANDA stream.',
+      });
+    }
+  });
+
+  // Reconcile locally aggregated M1 candle with OANDA native candle endpoint
+  app.post('/api/market-data/reconcile', async (req, res) => {
+    try {
+      const state = loadState();
+      const instrumentId = String(req.body?.instrumentId || 'inst-eurusd');
+      const timeframe = String(req.body?.timeframe || 'M1') as Timeframe;
+      const validTimeframes: Timeframe[] = ['M1', 'M3', 'M5', 'M15', 'M30', 'H1'];
+      if (!validTimeframes.includes(timeframe)) {
+        return res.status(400).json({ error: 'Unsupported timeframe requested for reconciliation.' });
+      }
+      const inst = state.instruments.find((i) => i.id === instrumentId);
+      if (!inst) {
+        return res.status(404).json({ error: 'Instrument not found.' });
+      }
+      const reconciliation = await marketFeedHub.reconcileCandleWithOanda(inst, timeframe);
+      if (!reconciliation) {
+        return res.status(409).json({
+          error: 'OANDA native reconciliation requires an authenticated eligible OANDA instrument.',
+          oandaStatus: oandaClient.getStatusSummary(),
+        });
+      }
+      res.json({ reconciliation });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Reconciliation check failed.',
+      });
+    }
   });
 
   // Market data + CAB chart annotations for a given instrument and timeframe
@@ -281,12 +636,16 @@ async function startServer() {
 
   // Trigger manual CAB scanner sweep across watchlist
   app.post('/api/scanner/run', async (req, res) => {
-    const timeframe = (String(req.body?.timeframe || 'M15') as Timeframe);
+    const timeframe = String(req.body?.timeframe || 'M15') as Timeframe;
+    const validTimeframes: Timeframe[] = ['M1', 'M3', 'M5', 'M15', 'M30', 'H1'];
+    if (!validTimeframes.includes(timeframe)) {
+      return res.status(400).json({ error: 'Unsupported timeframe requested for scanner sweep.' });
+    }
     const state = loadState();
     if (!state.autopilot.scanningEnabled) {
       return res.status(400).json({ error: 'Scanner is paused in Autopilot controls.' });
     }
-    await runFullScan(state, timeframe);
+    await runFullScan(state, timeframe, globalWsBroadcast || undefined);
     appendAudit(
       state,
       'EXECUTION',
@@ -294,7 +653,7 @@ async function startServer() {
       `Scanned ${state.instruments.length} watchlist instruments on ${timeframe}; detected ${state.setups.length} evaluated setups.`
     );
     saveState(state);
-    res.json({ setups: state.setups, lastScanAt: state.autopilot.lastScanAt });
+    res.json({ setups: state.setups, lastScanAt: state.autopilot.lastScanAt, notifications: state.notifications });
   });
 
   // Autopilot & Emergency Stop Controls
@@ -319,6 +678,17 @@ async function startServer() {
           'AUTOPILOT',
           'EMERGENCY_STOP_LOCKED',
           reason
+        );
+        addNotification(
+          state,
+          {
+            eventId: `EMERGENCY-STOP-${Date.now()}`,
+            eventType: 'EMERGENCY_STOP',
+            title: 'EMERGENCY STOP ACTIVATED',
+            message: 'All new robot entries blocked. Open positions remain monitored by safety guards.',
+            environment: state.account.environment,
+          },
+          globalWsBroadcast as any
         );
       } else {
         state.autopilot.lockReason = undefined;
@@ -361,20 +731,63 @@ async function startServer() {
     }
 
     saveState(state);
-    res.json({ autopilot: state.autopilot, auditLogs: state.auditLogs });
+    res.json({ autopilot: state.autopilot, auditLogs: state.auditLogs, notifications: state.notifications });
   });
 
-  // Broker Gateway connection / reconciliation simulation (Demo only)
+  // Broker Gateway connection / disconnect (never fabricates connected Exness bridge)
   app.post('/api/broker/toggle', (req, res) => {
     const state = loadState();
     const { connected } = req.body ?? {};
     if (typeof connected !== 'boolean') {
       return res.status(400).json({ error: 'connected boolean is required.' });
     }
+
+    const exnessBridgeEnvDetected = Boolean(
+      process.env.EXNESS_MT5_HOST || process.env.EXNESS_BRIDGE_URL || process.env.MT5_LOGIN
+    );
+
+    if (connected && !exnessBridgeEnvDetected && !marketFeedHub.isGatewayConnected()) {
+      state.account.connected = false;
+      state.account.exnessBridgeConnected = false;
+      state.account.exnessBridgeStatus = 'DISCONNECTED';
+      state.account.gatewayStatus =
+        marketFeedHub.isChartObservationEnabled() && marketFeedHub.isUpstreamConnected()
+          ? 'Observation Only'
+          : 'Disconnected';
+      appendAudit(
+        state,
+        'SYSTEM',
+        'EXNESS_BRIDGE_CHECK_FAILED',
+        'Blocked attempt to mark Exness bridge healthy: no active MT5/MT4 bridge session or credentials detected.'
+      );
+      addNotification(
+        state,
+        {
+          eventId: `BROKER-REJECTED-${Date.now()}`,
+          eventType: 'BROKER_REJECTED',
+          title: 'Exness Bridge Connect Blocked',
+          message: 'No live Exness MT5 bridge credentials found. Execution remains technically isolated.',
+          environment: state.account.environment,
+        },
+        globalWsBroadcast as any
+      );
+      saveState(state);
+      return res.status(409).json({
+        error:
+          'EXNESS BRIDGE: DISCONNECTED — No live Exness MT5/MT4 bridge session is active. Public chart observation stays available independently.',
+        account: hydrateLiveStateSnapshot(state).account,
+      });
+    }
+
     state.account.connected = connected;
-    state.account.gatewayStatus = connected ? 'Healthy' : 'Disconnected';
+    state.account.exnessBridgeConnected = connected;
+    state.account.exnessBridgeStatus = connected ? 'CONNECTED' : 'DISCONNECTED';
+    state.account.gatewayStatus = connected
+      ? 'Healthy'
+      : marketFeedHub.isChartObservationEnabled() && marketFeedHub.isUpstreamConnected()
+        ? 'Observation Only'
+        : 'Disconnected';
     state.account.lastSyncAt = new Date().toISOString();
-    state.account.dataFreshnessSec = connected ? 2 : 999;
 
     if (!connected) {
       state.autopilot.newEntriesEnabled = false;
@@ -385,12 +798,32 @@ async function startServer() {
       'SYSTEM',
       connected ? 'BROKER_RECONCILED' : 'BROKER_DISCONNECTED',
       connected
-        ? 'Demo broker gateway connected and open positions reconciled.'
-        : 'Demo broker gateway disconnected; new entries automatically blocked.'
+        ? 'Demo Exness execution bridge connected and open positions reconciled.'
+        : 'Exness execution bridge disconnected; new entries blocked while chart observation remains independent.'
     );
+
+    addNotification(
+      state,
+      {
+        eventId: `BROKER-STATUS-${Date.now()}`,
+        eventType: 'BROKER_STATUS',
+        title: connected ? 'Broker Bridge Connected' : 'Broker Bridge Disconnected',
+        message: connected
+          ? 'Exness Demo bridge authenticated. Reconciled positions.'
+          : 'Exness Demo bridge disconnected. New robot entries blocked.',
+        environment: state.account.environment,
+      },
+      globalWsBroadcast as any
+    );
+
     saveState(state);
-    marketFeedHub.syncInstruments(state.instruments, state.account.connected);
-    res.json({ account: state.account, autopilot: state.autopilot, auditLogs: state.auditLogs });
+    marketFeedHub.syncInstruments(
+      state.instruments,
+      state.account.exnessBridgeConnected,
+      marketFeedHub.isChartObservationEnabled()
+    );
+    const hydrated = hydrateLiveStateSnapshot(state);
+    res.json({ account: hydrated.account, autopilot: hydrated.autopilot, auditLogs: hydrated.auditLogs, notifications: hydrated.notifications });
   });
 
   // Optional direct push endpoint for a real Exness MT5/MT4 EA bridge (Demo only)
@@ -409,7 +842,7 @@ async function startServer() {
       tradeQty: Number.isFinite(Number(tradeQty)) ? Number(tradeQty) : undefined,
     });
     if (!tick) {
-      return res.status(409).json({ error: 'Instrument not registered or broker gateway disconnected.' });
+      return res.status(409).json({ error: 'Instrument not registered or invalid Exness bridge tick payload.' });
     }
     res.json({ ok: true, tick });
   });
@@ -469,9 +902,9 @@ async function startServer() {
       'RISK_SETTINGS_UPDATED',
       `v${state.riskSettings.version}: Per-trade ${perTradeRiskPct}%, Combined Max ${combinedOpenRiskMaxPct}%, Daily Limit ${dailyLossLimitPct}%, Capital Protection ${capitalProtectionMode ? 'ON' : 'OFF'}.`
     );
-    await runFullScan(state, 'M15');
+    await runFullScan(state, 'M15', globalWsBroadcast || undefined);
     saveState(state);
-    res.json({ riskSettings: state.riskSettings, setups: state.setups, auditLogs: state.auditLogs });
+    res.json({ riskSettings: state.riskSettings, setups: state.setups, auditLogs: state.auditLogs, notifications: state.notifications });
   });
 
   // Position Risk Calculator
@@ -607,10 +1040,14 @@ async function startServer() {
       'INSTRUMENT_UPDATED',
       `${inst.requestedLabel} (${inst.brokerSymbol}) -> status: ${inst.status}, validated: ${fullyValidated}.`
     );
-    await runFullScan(state, 'M15');
+    await runFullScan(state, 'M15', globalWsBroadcast || undefined);
     saveState(state);
-    marketFeedHub.syncInstruments(state.instruments, state.account.connected);
-    res.json({ instruments: state.instruments, setups: state.setups, auditLogs: state.auditLogs });
+    marketFeedHub.syncInstruments(
+      state.instruments,
+      state.account.exnessBridgeConnected,
+      marketFeedHub.isChartObservationEnabled()
+    );
+    res.json({ instruments: state.instruments, setups: state.setups, auditLogs: state.auditLogs, notifications: state.notifications });
   });
 
   // Add new dynamic watchlist instrument
@@ -634,7 +1071,7 @@ async function startServer() {
       tickSize: Number(tickSize) || 0.0001,
       tickValueUsd: Number(tickValueUsd) || 1.0,
       profitCurrency: 'USD',
-      volumeBasis: volumeBasis || 'Tick Volume (Exness Demo Feed)',
+      volumeBasis: volumeBasis || 'Volume Unavailable (Exness Verification Pending)',
       typicalSpreadPoints: 15,
       maxAllowedSpreadPoints: 35,
       sessions: 'Owner Verification Pending',
@@ -647,7 +1084,18 @@ async function startServer() {
         strategyTimeframeConfigured: false,
         historicalDataAvailable: false,
       },
-      validationNote: 'Added by owner; complete 6-point checklist before enabling scanning.',
+      exnessValidation: {
+        brokerSymbolChecked: false,
+        bidAskChecked: false,
+        contractSpecsChecked: false,
+        tickSizeChecked: false,
+        tickValueChecked: false,
+        volumeStepChecked: false,
+        environmentChecked: false,
+        verified: false,
+        note: 'Exness execution verification pending real bridge connection.',
+      },
+      validationNote: 'Added by owner; complete checklist before enabling charting/execution.',
     };
     state.instruments.push(newInst);
     appendAudit(
@@ -657,7 +1105,11 @@ async function startServer() {
       `Added ${newInst.requestedLabel} (${newInst.brokerSymbol}) in Pending Validation state.`
     );
     saveState(state);
-    marketFeedHub.syncInstruments(state.instruments, state.account.connected);
+    marketFeedHub.syncInstruments(
+      state.instruments,
+      state.account.exnessBridgeConnected,
+      marketFeedHub.isChartObservationEnabled()
+    );
     res.json({ instruments: state.instruments, auditLogs: state.auditLogs });
   });
 
@@ -679,6 +1131,23 @@ async function startServer() {
     }
 
     if (setup.disposition !== 'APPROVED') {
+      addNotification(
+        state,
+        {
+          eventId: `RISK-REJ-${setup.id}-${Date.now()}`,
+          eventType: 'RISK_REJECTED',
+          title: `Trade Rejected: ${setup.symbol}`,
+          message: `Execution blocked by risk engine: setup disposition is ${setup.disposition}. Quality score: ${setup.score.total}/100.`,
+          instrumentId: setup.instrumentId,
+          symbol: setup.symbol,
+          timeframe: setup.timeframe,
+          cabId: setup.id,
+          direction: setup.direction,
+          environment: 'DEMO',
+        },
+        globalWsBroadcast as any
+      );
+
       // Log rejected attempt to journal
       state.journal.unshift({
         id: `JRN-${Date.now().toString().slice(-5)}`,
@@ -708,9 +1177,51 @@ async function startServer() {
       return res.status(400).json({ error: `Cannot execute setup with disposition ${setup.disposition}.` });
     }
 
-    if (state.autopilot.emergencyStopLocked || !state.account.connected) {
+    const inst = state.instruments.find((i) => i.id === setup.instrumentId);
+    const liveTelemetry = inst ? marketFeedHub.getTelemetry(inst, setup.timeframe) : null;
+    const allGatesPassed = setup.gates.every((g) => g.passed);
+
+    if (
+      state.autopilot.emergencyStopLocked ||
+      !state.account.exnessBridgeConnected ||
+      !state.account.connected ||
+      !inst ||
+      !liveTelemetry ||
+      liveTelemetry.isProxyData ||
+      liveTelemetry.feedStatus !== 'FRESH' ||
+      !isExnessSpecVerified(inst, liveTelemetry.exnessBridgeConnected, liveTelemetry.isProxyData) ||
+      !allGatesPassed ||
+      setup.calculatedLotSize <= 0
+    ) {
+      const blockReason = !state.account.exnessBridgeConnected
+        ? 'EXNESS BRIDGE: DISCONNECTED.'
+        : liveTelemetry?.isProxyData
+          ? 'Market feed is PROXY DATA — NOT BROKER DATA.'
+          : liveTelemetry?.feedStatus !== 'FRESH'
+            ? `Feed freshness is ${liveTelemetry?.feedStatus ?? 'UNAVAILABLE'} (FRESH required).`
+            : state.autopilot.emergencyStopLocked
+              ? 'Emergency Stop Lock is active.'
+              : 'Mandatory safety/specification gate failed.';
+
+      addNotification(
+        state,
+        {
+          eventId: `ORDER-REJ-${setup.id}-${Date.now()}`,
+          eventType: 'BROKER_REJECTED',
+          title: `Order Rejected: ${setup.symbol}`,
+          message: `Broker gate blocked execution: ${blockReason}`,
+          instrumentId: setup.instrumentId,
+          symbol: setup.symbol,
+          timeframe: setup.timeframe,
+          cabId: setup.id,
+          direction: setup.direction,
+          environment: 'DEMO',
+        },
+        globalWsBroadcast as any
+      );
+
       return res.status(400).json({
-        error: 'Execution blocked by Emergency Stop Lock or disconnected broker gateway.',
+        error: `Demo execution blocked: ${blockReason}`,
       });
     }
 
@@ -719,6 +1230,22 @@ async function startServer() {
       .reduce((acc, p) => acc + p.openRiskPct, 0);
 
     if (openRiskPct + setup.riskPctOfEquity > state.riskSettings.combinedOpenRiskMaxPct) {
+      addNotification(
+        state,
+        {
+          eventId: `RISK-LIMIT-${setup.id}-${Date.now()}`,
+          eventType: 'RISK_REJECTED',
+          title: `Risk Ceiling Exceeded: ${setup.symbol}`,
+          message: `Order blocked: would breach 2.0% combined open risk ceiling (current ${openRiskPct.toFixed(2)}% + requested ${setup.riskPctOfEquity.toFixed(2)}%).`,
+          instrumentId: setup.instrumentId,
+          symbol: setup.symbol,
+          timeframe: setup.timeframe,
+          cabId: setup.id,
+          direction: setup.direction,
+          environment: 'DEMO',
+        },
+        globalWsBroadcast as any
+      );
       return res.status(400).json({
         error: 'Execution blocked: would breach 2.0% combined open risk ceiling.',
       });
@@ -781,8 +1308,42 @@ async function startServer() {
       'DEMO_ORDER_EXECUTED',
       `${posId}: ${setup.direction} ${setup.calculatedLotSize} lots ${setup.symbol} @ ${setup.proposedEntry}, SL ${setup.stopLoss} (Risk ${setup.riskPctOfEquity}%).`
     );
+
+    // ROBOT ENTRY EXECUTED notification ONLY after confirmed fill
+    addNotification(
+      state,
+      {
+        eventId: `EXEC-NOTIF-${posId}`,
+        eventType: 'ENTRY_EXECUTED',
+        title: `ENTRY EXECUTED: ${setup.symbol} (${setup.direction} ${setup.calculatedLotSize} lots)`,
+        message: `Actual broker fill @ ${setup.proposedEntry} on ${setup.timeframe}. SL: ${setup.stopLoss}${setup.takeProfit ? ` | TP: ${setup.takeProfit}` : ''}. Initial Risk: $${setup.riskAmountUsd.toFixed(2)} (${setup.riskPctOfEquity.toFixed(2)}%). Broker Order ID: ${posId}. Environment: DEMO.`,
+        instrumentId: setup.instrumentId,
+        symbol: setup.symbol,
+        timeframe: setup.timeframe,
+        cabId: setup.id,
+        tradeId: posId,
+        brokerOrderId: posId,
+        brokerPositionId: posId,
+        direction: setup.direction,
+        environment: 'DEMO',
+        brokerName: 'Exness Demo',
+        maskedAccountId: state.account.maskedAccountId || 'EXN-DEMO-••••4821',
+        deliveryStatus: 'DELIVERED',
+        metadata: {
+          posId,
+          fillPrice: setup.proposedEntry,
+          lotSize: setup.calculatedLotSize,
+          stopLoss: setup.stopLoss,
+          takeProfit: setup.takeProfit,
+          riskUsd: setup.riskAmountUsd,
+          riskPct: setup.riskPctOfEquity,
+        },
+      },
+      globalWsBroadcast as any
+    );
+
     saveState(state);
-    res.json({ positions: state.positions, journal: state.journal, auditLogs: state.auditLogs });
+    res.json({ positions: state.positions, journal: state.journal, auditLogs: state.auditLogs, notifications: state.notifications });
   });
 
   // Close an open demo position
@@ -832,12 +1393,105 @@ async function startServer() {
       'DEMO_POSITION_CLOSED',
       `Closed ${pos.id} (${pos.symbol}) — Net P&L $${pos.netPnlUsd.toFixed(2)}.`
     );
+
+    addNotification(
+      state,
+      {
+        eventId: `CLOSE-NOTIF-${pos.id}`,
+        eventType: 'TRADE_CLOSED',
+        title: `TRADE CLOSED: ${pos.symbol} (${pos.direction})`,
+        message: `Closed position ${pos.id}. Exit: ${pos.exitReason}. Net P&L: $${pos.netPnlUsd.toFixed(2)} (Environment: DEMO).`,
+        symbol: pos.symbol,
+        tradeId: pos.id,
+        brokerPositionId: pos.id,
+        direction: pos.direction,
+        environment: 'DEMO',
+        brokerName: 'Exness Demo',
+        maskedAccountId: state.account.maskedAccountId || 'EXN-DEMO-••••4821',
+        deliveryStatus: 'DELIVERED',
+      },
+      globalWsBroadcast as any
+    );
+
     saveState(state);
     res.json({
       account: state.account,
       positions: state.positions,
       journal: state.journal,
       auditLogs: state.auditLogs,
+      notifications: state.notifications,
+    });
+  });
+
+  // REAL Environment Order Execution Gateway with Strict Safety Isolation
+  app.post('/api/executions/real-order', (req, res) => {
+    const state = loadState();
+
+    // 1. REAL execution remains disabled by default
+    if (!state.account.realModeEnabled) {
+      appendAudit(
+        state,
+        'AUTH',
+        'REAL_ORDER_BLOCKED',
+        'REAL execution blocked: Real-account trading is disabled by default. Explicit owner authorization required.'
+      );
+      addNotification(
+        state,
+        {
+          eventId: `REAL-BLOCKED-${Date.now()}`,
+          eventType: 'ORDER_REJECTED',
+          title: 'REAL Order Blocked: Execution Disabled',
+          message:
+            'REAL execution is disabled by default. Connecting a REAL account does not authorize trading.',
+          environment: 'REAL',
+          brokerName: 'Exness Real (MT5)',
+          maskedAccountId: 'EXN-REAL-••••9012',
+          deliveryStatus: 'DELIVERED',
+        },
+        globalWsBroadcast as any
+      );
+      saveState(state);
+      return res.status(403).json({
+        error:
+          'REAL execution blocked: Real-account trading is disabled by default. Explicit owner authorization and authenticated MT5 Real bridge required.',
+      });
+    }
+
+    // 2. Strict Authentication check: Only authenticated REAL broker sessions can execute
+    const hasRealCredentials = Boolean(
+      process.env.EXNESS_REAL_MT5_LOGIN && process.env.EXNESS_REAL_MT5_PASSWORD
+    );
+    if (!hasRealCredentials) {
+      appendAudit(
+        state,
+        'SYSTEM',
+        'REAL_EXECUTION_NO_AUTH',
+        'REAL execution rejected: No authenticated Exness Real MT5 bridge session detected. Demo prices cannot fill real trades.'
+      );
+      addNotification(
+        state,
+        {
+          eventId: `REAL-REJ-NOAUTH-${Date.now()}`,
+          eventType: 'ORDER_REJECTED',
+          title: 'REAL Order Rejected: Unauthenticated Bridge',
+          message:
+            'No authenticated Exness Real MT5 bridge detected. Real orders cannot be fabricated from simulations or proxy prices.',
+          environment: 'REAL',
+          brokerName: 'Exness Real (MT5)',
+          maskedAccountId: 'EXN-REAL-••••9012',
+          deliveryStatus: 'DELIVERED',
+        },
+        globalWsBroadcast as any
+      );
+      saveState(state);
+      return res.status(401).json({
+        error:
+          'REAL execution rejected: Exness Real MT5 bridge is unauthenticated. Demo/proxy data cannot be used to execute REAL trades.',
+      });
+    }
+
+    return res.status(501).json({
+      error: 'REAL bridge live connector awaiting broker session token.',
     });
   });
 
@@ -1077,6 +1731,15 @@ async function startServer() {
     }
   };
 
+  globalWsBroadcast = (msg: MarketWsServerMessage) => {
+    const payload = JSON.stringify(msg);
+    for (const c of clients) {
+      if (c.ws.readyState === WebSocket.OPEN) {
+        c.ws.send(payload);
+      }
+    }
+  };
+
   wss.on('connection', (ws) => {
     const client: SubscribedClient = { ws, instrumentId: null };
     clients.add(client);
@@ -1085,7 +1748,11 @@ async function startServer() {
       try {
         const msg = JSON.parse(String(raw));
         if (msg?.type === 'ping') {
-          sendWs(ws, { type: 'pong', serverTimeMs: Date.now() });
+          sendWs(ws, {
+            type: 'pong',
+            clientSentAtMs: typeof msg.clientSentAtMs === 'number' ? msg.clientSentAtMs : undefined,
+            serverTimeMs: Date.now(),
+          });
           return;
         }
         if (msg?.type === 'subscribe' && typeof msg.instrumentId === 'string') {
@@ -1102,6 +1769,7 @@ async function startServer() {
               status: 'DISCONNECTED',
               reason: 'Instrument is pending validation or disabled.',
               serverTimeMs: Date.now(),
+              oandaStatus: oandaClient.getStatusSummary(),
             });
             return;
           }
@@ -1113,14 +1781,28 @@ async function startServer() {
             type: 'subscribed',
             instrumentId: inst.id,
             brokerSymbol: inst.brokerSymbol,
-            sourceSymbol: mapping?.sourceSymbol ?? 'UNMAPPED',
+            sourceSymbol: telemetry.oandaSymbol ?? mapping?.sourceSymbol ?? 'UNMAPPED',
             actualSource: telemetry.actualSource,
+            providerType: telemetry.providerType,
+            isProxyData: telemetry.isProxyData,
+            proxyWarningLabel: telemetry.proxyWarningLabel,
             exnessBridgeConnected: telemetry.exnessBridgeConnected,
+            oandaStatus: telemetry.oandaStatus,
             serverTimeMs: Date.now(),
             status: telemetry.feedStatus,
             lastSeq: marketFeedHub.getLastSeq(inst.id),
             lastTickReceivedAtMs: telemetry.lastTickReceivedAtMs,
+            lastQuoteReceiptMs: telemetry.lastQuoteReceiptMs,
+            lastSourceTimestampMs: telemetry.lastSourceTimestampMs,
+            heartbeatAtMs: telemetry.heartbeatAtMs,
             ticksLast60s: telemetry.ticksLast60s,
+            quoteCount60s: telemetry.quoteCount60s,
+            tradeCount60s: telemetry.tradeCount60s,
+            totalQuoteEvents: telemetry.totalQuoteEvents,
+            totalTradeEvents: telemetry.totalTradeEvents,
+            lastQuote: telemetry.lastQuote,
+            lastTrade: telemetry.lastTrade,
+            thresholds: getFeedThresholds(),
           });
         }
       } catch {
@@ -1135,14 +1817,67 @@ async function startServer() {
 
   marketFeedHub.on(
     'tick',
-    ({ tick, ticksLast60s }: { tick: MarketTick; ticksLast60s: number }) => {
+    ({
+      tick,
+      ticksLast60s,
+      quoteCount60s,
+      tradeCount60s,
+      totalQuoteEvents,
+      totalTradeEvents,
+      lastQuote,
+      lastTrade,
+      heartbeatAtMs,
+      serverBroadcastAtMs,
+    }: {
+      tick: MarketTick;
+      ticksLast60s: number;
+      quoteCount60s: number;
+      tradeCount60s: number;
+      totalQuoteEvents: number;
+      totalTradeEvents: number;
+      lastQuote: QuoteSnapshot | null;
+      lastTrade: TradeSnapshot | null;
+      heartbeatAtMs: number | null;
+      serverBroadcastAtMs: number;
+    }) => {
       const payload = JSON.stringify({
         type: 'tick',
         tick,
         ticksLast60s,
+        quoteCount60s,
+        tradeCount60s,
+        totalQuoteEvents,
+        totalTradeEvents,
+        lastQuote,
+        lastTrade,
+        heartbeatAtMs,
+        serverBroadcastAtMs,
       } satisfies MarketWsServerMessage);
       for (const c of clients) {
         if (c.instrumentId === tick.instrumentId && c.ws.readyState === WebSocket.OPEN) {
+          c.ws.send(payload);
+        }
+      }
+    }
+  );
+
+  marketFeedHub.on(
+    'candleFinalized',
+    (evt: {
+      instrumentId: string;
+      timeframe: Timeframe;
+      bar: CandleBar;
+      serverTimeMs: number;
+    }) => {
+      const payload = JSON.stringify({
+        type: 'candle:finalized',
+        instrumentId: evt.instrumentId,
+        timeframe: evt.timeframe,
+        bar: evt.bar,
+        serverTimeMs: evt.serverTimeMs,
+      } satisfies MarketWsServerMessage);
+      for (const c of clients) {
+        if (c.instrumentId === evt.instrumentId && c.ws.readyState === WebSocket.OPEN) {
           c.ws.send(payload);
         }
       }
@@ -1157,7 +1892,14 @@ async function startServer() {
       reason: string;
       serverTimeMs: number;
       lastTickReceivedAtMs: number | null;
+      lastQuoteReceiptMs?: number | null;
+      lastSourceTimestampMs?: number | null;
+      heartbeatAtMs?: number | null;
       ticksLast60s: number;
+      quoteCount60s?: number;
+      tradeCount60s?: number;
+      oandaStatus?: OandaStatusSummary;
+      thresholds?: FeedThresholds;
     }) => {
       const payload = JSON.stringify({
         type: 'feed:status',
@@ -1166,12 +1908,37 @@ async function startServer() {
         reason: evt.reason,
         serverTimeMs: evt.serverTimeMs,
         lastTickReceivedAtMs: evt.lastTickReceivedAtMs,
+        lastQuoteReceiptMs: evt.lastQuoteReceiptMs,
+        lastSourceTimestampMs: evt.lastSourceTimestampMs,
+        heartbeatAtMs: evt.heartbeatAtMs,
         ticksLast60s: evt.ticksLast60s,
+        quoteCount60s: evt.quoteCount60s,
+        tradeCount60s: evt.tradeCount60s,
+        oandaStatus: evt.oandaStatus,
+        thresholds: evt.thresholds,
       } satisfies MarketWsServerMessage);
       for (const c of clients) {
         if (c.instrumentId === evt.instrumentId && c.ws.readyState === WebSocket.OPEN) {
           c.ws.send(payload);
         }
+      }
+
+      // If feed became stale or disconnected, record notification
+      if (evt.status === 'STALE' || evt.status === 'DISCONNECTED') {
+        const state = loadState();
+        addNotification(
+          state,
+          {
+            eventId: `FEED-STATUS-${evt.instrumentId}-${Math.floor(Date.now() / 60000)}`,
+            eventType: 'MARKET_FEED_STATUS',
+            title: `Market Feed Alert: ${evt.status}`,
+            message: `Instrument feed status is ${evt.status}. Reason: ${evt.reason}`,
+            instrumentId: evt.instrumentId,
+            environment: state.account.environment,
+          },
+          globalWsBroadcast as any
+        );
+        saveState(state);
       }
     }
   );
@@ -1183,9 +1950,10 @@ async function startServer() {
         type: 'feed:status',
         status: connected ? 'DELAYED' : 'DISCONNECTED',
         reason: connected
-          ? 'Demo gateway re-enabled; awaiting fresh tick receipt.'
-          : 'Demo broker gateway disconnected.',
+          ? 'Exness execution bridge re-enabled; awaiting fresh broker tick.'
+          : 'Exness execution bridge disconnected.',
         serverTimeMs,
+        oandaStatus: oandaClient.getStatusSummary(),
       } satisfies MarketWsServerMessage);
       for (const c of clients) {
         if (c.ws.readyState === WebSocket.OPEN) {

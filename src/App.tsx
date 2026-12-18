@@ -1,11 +1,13 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type {
   AccentPreset,
   AppStateSnapshot,
+  CabNotification,
   CapitalEvent,
   InstrumentSpec,
   KnowledgeItem,
   NavSection,
+  NotificationSettingsState,
   RiskSettings,
   ValidationChecklist,
 } from './types/cabnexa';
@@ -24,12 +26,92 @@ import {
 } from './components/IntelligenceAndLearningView';
 import { AdminRoadmapView } from './components/AdminRoadmapView';
 
+function playNotificationSound(kind: 'CAB' | 'EXEC' | 'ALERT', muted: boolean) {
+  if (muted) return;
+  try {
+    const ctx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
+    if (kind === 'CAB') {
+      const osc1 = ctx.createOscillator();
+      const gain1 = ctx.createGain();
+      osc1.type = 'sine';
+      osc1.frequency.setValueAtTime(880, ctx.currentTime);
+      gain1.gain.setValueAtTime(0.12, ctx.currentTime);
+      gain1.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.15);
+      osc1.connect(gain1);
+      gain1.connect(ctx.destination);
+      osc1.start(ctx.currentTime);
+      osc1.stop(ctx.currentTime + 0.15);
+
+      const osc2 = ctx.createOscillator();
+      const gain2 = ctx.createGain();
+      osc2.type = 'sine';
+      osc2.frequency.setValueAtTime(1175, ctx.currentTime + 0.12);
+      gain2.gain.setValueAtTime(0.12, ctx.currentTime + 0.12);
+      gain2.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.32);
+      osc2.connect(gain2);
+      gain2.connect(ctx.destination);
+      osc2.start(ctx.currentTime + 0.12);
+      osc2.stop(ctx.currentTime + 0.32);
+    } else if (kind === 'EXEC') {
+      [523.25, 659.25, 783.99].forEach((freq, i) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + i * 0.1);
+        gain.gain.setValueAtTime(0.15, ctx.currentTime + i * 0.1);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + i * 0.1 + 0.22);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + i * 0.1);
+        osc.stop(ctx.currentTime + i * 0.1 + 0.22);
+      });
+    } else {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(440, ctx.currentTime);
+      osc.frequency.linearRampToValueAtTime(330, ctx.currentTime + 0.25);
+      gain.gain.setValueAtTime(0.1, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime);
+      osc.stop(ctx.currentTime + 0.25);
+    }
+  } catch {
+    // Ignore audio restrictions
+  }
+}
+
 export default function App() {
   const [state, setState] = useState<AppStateSnapshot | null>(null);
   const [activeSection, setActiveSection] = useState<NavSection>('dashboard');
   const [loading, setLoading] = useState(true);
   const [scanningBusy, setScanningBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
+  const [notifications, setNotifications] = useState<CabNotification[]>([]);
+  const [notificationSettings, setNotificationSettings] = useState<NotificationSettingsState>({
+    demo: {
+      enabled: true,
+      cabAlertSound: true,
+      entryExecutionSound: true,
+      desktopNotifications: true,
+      eventFilter: 'ALL',
+    },
+    real: {
+      enabled: true,
+      cabAlertSound: true,
+      entryExecutionSound: true,
+      desktopNotifications: true,
+      eventFilter: 'ALL',
+    },
+    soundMuted: false,
+  });
+  const notificationSettingsRef = useRef(notificationSettings);
+
+  useEffect(() => {
+    notificationSettingsRef.current = notificationSettings;
+  }, [notificationSettings]);
 
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
     const saved = localStorage.getItem('cabnexa_theme');
@@ -64,6 +146,12 @@ export default function App() {
       if (!res.ok) throw new Error('Failed to load CABNEXA state.');
       const data = (await res.json()) as AppStateSnapshot;
       setState(data);
+      if (Array.isArray(data.notifications)) {
+        setNotifications(data.notifications);
+      }
+      if (data.notificationSettings) {
+        setNotificationSettings(data.notificationSettings);
+      }
     } catch (err) {
       showNotice('error', err instanceof Error ? err.message : 'Unable to reach backend server.');
     } finally {
@@ -74,6 +162,86 @@ export default function App() {
   useEffect(() => {
     fetchState();
   }, [fetchState]);
+
+  // WebSocket listener for live real-time notifications
+  useEffect(() => {
+    const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const wsUrl = `${protocol}//${window.location.host}/ws/market`;
+    let ws: WebSocket | null = null;
+    let timer: number | null = null;
+
+    const connect = () => {
+      try {
+        ws = new WebSocket(wsUrl);
+        ws.onopen = () => {
+          ws?.send(JSON.stringify({ type: 'subscribe', instrumentId: 'inst-gold' }));
+        };
+        ws.onmessage = (event) => {
+          try {
+            const data = JSON.parse(event.data);
+            if (data?.type === 'notification' && data.notification) {
+              const newNotif = data.notification as CabNotification;
+              setNotifications((prev) => {
+                if (prev.some((n) => n.eventId === newNotif.eventId && n.environment === newNotif.environment)) {
+                  return prev;
+                }
+                return [newNotif, ...prev];
+              });
+
+              // Check environment notification config
+              const currentSettings = notificationSettingsRef.current;
+              const envKey = newNotif.environment === 'REAL' ? 'real' : 'demo';
+              const envCfg = currentSettings[envKey];
+
+              if (envCfg?.enabled) {
+                const isMasterMuted =
+                  currentSettings.soundMuted || localStorage.getItem('cabnexa_sound_muted') === 'true';
+                const isCab =
+                  newNotif.eventType === 'CAB_GENERATED' ||
+                  newNotif.eventType === 'CAB_CONFIRMED' ||
+                  newNotif.eventType === 'CAB_TRIGGER_CONFIRMED';
+                const isExec =
+                  newNotif.eventType === 'ENTRY_EXECUTED' || newNotif.eventType === 'PARTIAL_FILL';
+
+                if (isCab && envCfg.cabAlertSound) {
+                  playNotificationSound('CAB', isMasterMuted);
+                } else if (isExec && envCfg.entryExecutionSound) {
+                  playNotificationSound('EXEC', isMasterMuted);
+                } else if (!isCab && !isExec) {
+                  playNotificationSound('ALERT', isMasterMuted);
+                }
+
+                if (
+                  envCfg.desktopNotifications &&
+                  'Notification' in window &&
+                  Notification.permission === 'granted'
+                ) {
+                  new Notification(`[${newNotif.environment}] ${newNotif.title}`, {
+                    body: `${newNotif.brokerName ? `[${newNotif.brokerName}] ` : ''}${newNotif.message}`,
+                  });
+                }
+              }
+            } else if (data?.type === 'notification_settings' && data.settings) {
+              setNotificationSettings(data.settings);
+            }
+          } catch {
+            // Ignore parse errors
+          }
+        };
+        ws.onclose = () => {
+          timer = window.setTimeout(connect, 3000);
+        };
+      } catch {
+        timer = window.setTimeout(connect, 3000);
+      }
+    };
+
+    connect();
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      if (ws) ws.close();
+    };
+  }, []);
 
   const postJson = async (url: string, body: unknown) => {
     const res = await fetch(url, {
@@ -122,16 +290,34 @@ export default function App() {
   const handleToggleBroker = async () => {
     if (!state) return;
     try {
-      await postJson('/api/broker/toggle', { connected: !state.account.connected });
+      await postJson('/api/broker/toggle', { connected: !state.account.exnessBridgeConnected });
       await fetchState();
       showNotice(
         'info',
-        !state.account.connected
-          ? 'Demo broker gateway connected and reconciled.'
-          : 'Demo broker gateway disconnected; new entries blocked.'
+        !state.account.exnessBridgeConnected
+          ? 'Exness Demo execution bridge connected and reconciled.'
+          : 'Exness Demo execution bridge disconnected; new entries blocked.'
       );
     } catch (e) {
-      showNotice('error', e instanceof Error ? e.message : 'Broker toggle failed.');
+      showNotice('error', e instanceof Error ? e.message : 'Exness bridge toggle blocked.');
+      await fetchState();
+    }
+  };
+
+  const handleToggleObservation = async () => {
+    if (!state) return;
+    try {
+      const next = !state.account.chartObservationActive;
+      await postJson('/api/market-data/observation', { enabled: next });
+      await fetchState();
+      showNotice(
+        'info',
+        next
+          ? 'Chart market-data observation stream enabled (Exness bridge status unchanged).'
+          : 'Chart market-data observation stream paused.'
+      );
+    } catch (e) {
+      showNotice('error', e instanceof Error ? e.message : 'Failed to toggle chart observation.');
     }
   };
 
@@ -250,6 +436,62 @@ export default function App() {
     showNotice('info', `Source "${payload.title}" extracted into Knowledge Memory.`);
   };
 
+  const handleMarkNotificationRead = async (id: string) => {
+    try {
+      await postJson(`/api/notifications/${id}/read`, {});
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+      );
+    } catch {
+      // Local state fallback
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === id ? { ...n, read: true } : n))
+      );
+    }
+  };
+
+  const handleUpdateNotificationSettings = async (settings: NotificationSettingsState) => {
+    try {
+      setNotificationSettings(settings);
+      await postJson('/api/notifications/settings', { settings });
+      showNotice('info', 'Notification preferences saved.');
+    } catch {
+      showNotice('error', 'Failed to save notification preferences.');
+    }
+  };
+
+  const handleMarkAllNotificationsRead = async (environment?: 'ALL' | 'DEMO' | 'REAL') => {
+    const env = environment || 'ALL';
+    try {
+      await postJson(`/api/notifications/read-all?environment=${env}`, {});
+      setNotifications((prev) =>
+        prev.map((n) => (env === 'ALL' || n.environment === env ? { ...n, read: true } : n))
+      );
+    } catch {
+      setNotifications((prev) =>
+        prev.map((n) => (env === 'ALL' || n.environment === env ? { ...n, read: true } : n))
+      );
+    }
+  };
+
+  const handleClearNotifications = async (environment?: 'ALL' | 'DEMO' | 'REAL') => {
+    const env = environment || 'ALL';
+    try {
+      await fetch(`/api/notifications?environment=${env}`, { method: 'DELETE' });
+      if (env === 'ALL') {
+        setNotifications([]);
+      } else {
+        setNotifications((prev) => prev.filter((n) => n.environment !== env));
+      }
+    } catch {
+      if (env === 'ALL') {
+        setNotifications([]);
+      } else {
+        setNotifications((prev) => prev.filter((n) => n.environment !== env));
+      }
+    }
+  };
+
   if (loading || !state) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#0B0F17] text-slate-600 dark:text-slate-300 font-mono text-xs">
@@ -269,6 +511,12 @@ export default function App() {
       account={state.account}
       autopilot={state.autopilot}
       onToggleEmergencyStop={handleToggleEmergencyStop}
+      notifications={notifications}
+      notificationSettings={notificationSettings}
+      onUpdateNotificationSettings={handleUpdateNotificationSettings}
+      onMarkNotificationRead={handleMarkNotificationRead}
+      onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
+      onClearNotifications={handleClearNotifications}
     >
       {notice && (
         <div
@@ -295,6 +543,7 @@ export default function App() {
           onNavigate={setActiveSection}
           onToggleAutopilot={handleToggleAutopilot}
           onToggleBroker={handleToggleBroker}
+          onToggleObservation={handleToggleObservation}
           onRunScan={handleRunScan}
           scanningBusy={scanningBusy}
         />
@@ -304,6 +553,9 @@ export default function App() {
         <LiveChartsView
           instruments={state.instruments}
           theme={theme}
+          account={state.account}
+          autopilot={state.autopilot}
+          onToggleEmergencyStop={handleToggleEmergencyStop}
           onExecuteDemoSetup={handleExecuteDemoSetup}
           onNavigateInstruments={() => setActiveSection('instruments')}
         />
@@ -342,6 +594,7 @@ export default function App() {
       {activeSection === 'instruments' && (
         <InstrumentsView
           instruments={state.instruments}
+          account={state.account}
           onUpdateInstrument={handleUpdateInstrument}
           onAddInstrument={handleAddInstrument}
         />

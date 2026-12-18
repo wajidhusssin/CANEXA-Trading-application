@@ -1,6 +1,7 @@
 import React from 'react';
 import { Lock } from 'lucide-react';
 import type { AppStateSnapshot } from '../types/cabnexa';
+import { formatNyDateTime, formatUtcHms } from '../utils/timezone';
 
 interface AdminRoadmapViewProps {
   state: AppStateSnapshot;
@@ -44,12 +45,19 @@ export const AdminRoadmapView: React.FC<AdminRoadmapViewProps> = ({ state }) => 
         </div>
 
         <div className="p-4 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-1.5">
-          <div className="text-slate-500">Service Health</div>
-          <div className="text-sm font-semibold text-emerald-600 dark:text-emerald-400 font-mono">
-            API · PERSISTENT STORE · {account.gatewayStatus.toUpperCase()}
+          <div className="text-slate-500">Service & Bridge Health</div>
+          <div
+            className={`text-sm font-semibold font-mono ${
+              account.exnessBridgeConnected
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-red-600 dark:text-red-400'
+            }`}
+          >
+            EXNESS BRIDGE: {account.exnessBridgeStatus}
           </div>
           <div className="text-slate-500 font-mono">
-            Last Sync: {new Date(account.lastSyncAt).toLocaleTimeString()}
+            API · Store: Online · Observation: {account.gatewayStatus} · Sync:{' '}
+            {formatNyDateTime(account.lastSyncAt)} ({formatUtcHms(account.lastSyncAt, true)})
           </div>
         </div>
       </div>
@@ -116,7 +124,7 @@ export const AdminRoadmapView: React.FC<AdminRoadmapViewProps> = ({ state }) => 
               {auditLogs.map((log) => (
                 <tr key={log.id}>
                   <td className="py-2 pr-3 font-mono text-slate-500 whitespace-nowrap">
-                    {new Date(log.timestamp).toLocaleString()}
+                    {formatNyDateTime(log.timestamp)} · {formatUtcHms(log.timestamp, true)}
                   </td>
                   <td className="py-2 pr-3 font-mono">{log.category}</td>
                   <td className="py-2 pr-3 font-mono font-medium text-slate-900 dark:text-slate-200">

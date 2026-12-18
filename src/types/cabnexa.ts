@@ -30,8 +30,11 @@ export interface BrokerAccount {
   equity: number;
   freeMargin: number;
   marginLevelPct: number;
-  connected: boolean;
-  gatewayStatus: 'Healthy' | 'Degraded' | 'Disconnected';
+  connected: boolean; // True ONLY when Exness execution bridge is actively connected & authenticated
+  exnessBridgeConnected: boolean;
+  exnessBridgeStatus: 'CONNECTED' | 'DISCONNECTED';
+  chartObservationActive: boolean;
+  gatewayStatus: 'Healthy' | 'Observation Only' | 'Degraded' | 'Disconnected';
   lastSyncAt: string;
   dataFreshnessSec: number;
 }
@@ -72,6 +75,18 @@ export interface ValidationChecklist {
   historicalDataAvailable: boolean;
 }
 
+export interface ExnessValidationState {
+  brokerSymbolChecked: boolean;
+  bidAskChecked: boolean;
+  contractSpecsChecked: boolean;
+  tickSizeChecked: boolean;
+  tickValueChecked: boolean;
+  volumeStepChecked: boolean;
+  environmentChecked: boolean;
+  verified: boolean;
+  note: string;
+}
+
 export interface InstrumentSpec {
   id: string;
   requestedLabel: string;
@@ -91,23 +106,90 @@ export interface InstrumentSpec {
   sessions: string;
   allowedTimeframes: Timeframe[];
   checklist: ValidationChecklist;
+  exnessValidation?: ExnessValidationState;
   validationNote?: string;
 }
 
+export type VolumeSourceType = 'EXCHANGE_TRADE_VOLUME' | 'BROKER_TICK_VOLUME' | 'UNAVAILABLE';
+
 export interface CandleBar {
-  time: number; // UNIX seconds (UTC)
+  time: number; // UNIX seconds (UTC start of candle — never shifted by display timezone)
+  startTimestampMs?: number;
+  endTimestampMs?: number;
   open: number;
   high: number;
   low: number;
   close: number;
   volume: number;
+  volumeSourceType?: VolumeSourceType;
+  volumeAvailable?: boolean;
+  exchangeVolume?: number | null;
+  brokerTickVolume?: number | null;
+  quoteCount?: number;
+  tradeCount?: number;
+  elapsedFraction?: number;
+  source?: string;
+  completionStatus?: 'COMPLETED' | 'FORMING';
+  priceComponent?: 'MID' | 'TRADE' | 'BID' | 'ASK';
+  tickCount?: number;
   isCabCandidate?: boolean;
   cabDirection?: 'BULLISH_CLIMAX' | 'BEARISH_CLIMAX';
   relativeVolume?: number;
   spreadRatio?: number;
 }
 
-export type FeedStatus = 'LIVE' | 'RECONNECTING' | 'DELAYED' | 'DISCONNECTED';
+export type FeedStatus = 'FRESH' | 'DELAYED' | 'STALE' | 'RECONNECTING' | 'DISCONNECTED';
+
+export type OandaConnectionState =
+  | 'UNCONFIGURED'
+  | 'AUTHENTICATING'
+  | 'CONNECTED'
+  | 'AUTH_FAILED'
+  | 'INELIGIBLE'
+  | 'STREAM_ERROR'
+  | 'RECONNECTING';
+
+export interface OandaStatusSummary {
+  configured: boolean;
+  environment: 'practice' | 'live';
+  maskedAccountId: string | null;
+  connectionState: OandaConnectionState;
+  streamConnected: boolean;
+  authenticated: boolean;
+  accountCurrency?: string;
+  eligibleInstruments: string[];
+  unavailableInstruments: string[];
+  lastHeartbeatAtMs: number | null;
+  lastHeartbeatSourceIso: string | null;
+  reconnectAttempts: number;
+  errorMessage?: string;
+  cadenceNote: string;
+}
+
+export interface QuoteSnapshot {
+  bid: number | null;
+  ask: number | null;
+  mid: number | null;
+  spreadPoints: number | null;
+  sourceSymbol: string;
+  sourceName: string;
+  hasSourceTimestamp: boolean;
+  sourceTimestampMs: number | null;
+  serverReceiptMs: number;
+  eventType: MarketTick['eventType'] | null;
+  quoteId?: number;
+}
+
+export interface TradeSnapshot {
+  price: number;
+  qty: number;
+  sourceSymbol: string;
+  sourceName: string;
+  sourceTimestampMs: number;
+  serverReceiptMs: number;
+  eventType: 'TRADE' | 'EXNESS_BRIDGE';
+  tradeId?: number;
+}
 
 export interface MarketTick {
   seq: number;
@@ -115,28 +197,90 @@ export interface MarketTick {
   brokerSymbol: string;
   sourceSymbol: string;
   sourceName: string;
-  eventType: 'BOOK_TICKER' | 'TRADE' | 'EXNESS_BRIDGE';
-  sourceTimestampMs: number;
-  serverTimeMs: number;
+  providerType: 'OANDA_V20' | 'EXNESS_BRIDGE' | 'PUBLIC_PROXY';
+  eventType: 'OANDA_PRICE' | 'BOOK_TICKER' | 'TRADE' | 'EXNESS_BRIDGE';
+  providerEventTimeIso?: string | null;
+  hasSourceTimestamp: boolean;
+  sourceTimestampMs: number | null; // Null when upstream event omits timestamp (never copied from receiptMs)
+  serverTimeMs: number; // Independent backend receipt timestamp
+  backendProcessedAtMs: number;
+  providerToBackendDelayMs: number | null;
+  backendProcessingDelayMs: number;
   bid: number;
   ask: number;
   mid: number;
   spreadPoints: number;
   tradeQty: number;
   volumeBasis: string;
+  tradeable?: boolean;
+  quoteId?: number;
+  tradeId?: number;
+}
+
+export interface CandleReconciliationResult {
+  checkedAtMs: number;
+  timeframe: Timeframe;
+  source: string;
+  candleTimeSec: number;
+  localBar?: { open: number; high: number; low: number; close: number; volume: number };
+  nativeBar?: { open: number; high: number; low: number; close: number; volume: number };
+  maxPriceDiff: number;
+  matched: boolean;
+  note: string;
+}
+
+export interface FeedThresholds {
+  freshMs: number;
+  delayedMs: number;
+  staleMs: number;
+  disconnectMs: number;
 }
 
 export interface FeedTelemetry {
+  providerType: 'OANDA_V20' | 'EXNESS_BRIDGE' | 'PUBLIC_PROXY';
+  dataClassification: 'PROXY_DATA' | 'OANDA_REFERENCE' | 'EXNESS_BROKER';
+  isProxyData: boolean;
+  proxyWarningLabel: string | null;
   actualSource: string;
+  chartReferenceLabel: string;
+  executionBrokerLabel: string;
   exnessBridgeConnected: boolean;
   upstreamConnected: boolean;
+  oandaStatus: OandaStatusSummary;
+  oandaInstrumentEligible: boolean;
+  oandaSymbol: string | null;
   feedStatus: FeedStatus;
+  lastQuote: QuoteSnapshot | null;
+  lastTrade: TradeSnapshot | null;
+  quoteCount60s: number;
+  tradeCount60s: number;
+  totalQuoteEvents: number;
+  totalTradeEvents: number;
+  volumeSourceType: VolumeSourceType;
+  volumeAvailable: boolean;
   lastTickReceivedAtMs: number | null;
+  lastQuoteReceiptMs: number | null;
   lastSourceTimestampMs: number | null;
+  lastGenuineSourceEventAgeMs: number | null;
+  lastProcessedAtMs: number | null;
+  lastDataAgeMs: number | null;
+  lastProviderToBackendDelayMs: number | null;
+  lastBackendProcessingDelayMs: number | null;
+  heartbeatAtMs: number | null;
+  heartbeatAgeMs: number | null;
   ticksLast60s: number;
+  freshThresholdMs: number;
+  delayedThresholdMs: number;
   staleThresholdMs: number;
   disconnectThresholdMs: number;
-  candlePriceBasis: string;
+  candlePriceBasis: 'MIDPOINT' | 'EXCHANGE_TRADE';
+  missingHistoricalIntervals: number;
+  candleOrderingValid: boolean;
+  duplicateCandlesRemoved: number;
+  rejectedDuplicates: number;
+  rejectedOutOfOrder: number;
+  rejectedInvalid: number;
+  reconciliation: CandleReconciliationResult | null;
   recentTicks: MarketTick[];
 }
 
@@ -147,17 +291,46 @@ export type MarketWsServerMessage =
       brokerSymbol: string;
       sourceSymbol: string;
       actualSource: string;
+      providerType: 'OANDA_V20' | 'EXNESS_BRIDGE' | 'PUBLIC_PROXY';
+      isProxyData: boolean;
+      proxyWarningLabel: string | null;
       exnessBridgeConnected: boolean;
+      oandaStatus: OandaStatusSummary;
       serverTimeMs: number;
       status: FeedStatus;
       lastSeq: number;
       lastTickReceivedAtMs: number | null;
+      lastQuoteReceiptMs: number | null;
+      lastSourceTimestampMs: number | null;
+      heartbeatAtMs: number | null;
       ticksLast60s: number;
+      quoteCount60s: number;
+      tradeCount60s: number;
+      totalQuoteEvents: number;
+      totalTradeEvents: number;
+      lastQuote: QuoteSnapshot | null;
+      lastTrade: TradeSnapshot | null;
+      thresholds: FeedThresholds;
     }
   | {
       type: 'tick';
       tick: MarketTick;
       ticksLast60s: number;
+      quoteCount60s: number;
+      tradeCount60s: number;
+      totalQuoteEvents: number;
+      totalTradeEvents: number;
+      lastQuote: QuoteSnapshot | null;
+      lastTrade: TradeSnapshot | null;
+      heartbeatAtMs: number | null;
+      serverBroadcastAtMs: number;
+    }
+  | {
+      type: 'candle:finalized';
+      instrumentId: string;
+      timeframe: Timeframe;
+      bar: CandleBar;
+      serverTimeMs: number;
     }
   | {
       type: 'feed:status';
@@ -166,11 +339,27 @@ export type MarketWsServerMessage =
       reason?: string;
       serverTimeMs: number;
       lastTickReceivedAtMs?: number | null;
+      lastQuoteReceiptMs?: number | null;
+      lastSourceTimestampMs?: number | null;
+      heartbeatAtMs?: number | null;
       ticksLast60s?: number;
+      quoteCount60s?: number;
+      tradeCount60s?: number;
+      oandaStatus?: OandaStatusSummary;
+      thresholds?: FeedThresholds;
     }
   | {
       type: 'pong';
+      clientSentAtMs?: number;
       serverTimeMs: number;
+    }
+  | {
+      type: 'notification';
+      notification: CabNotification;
+    }
+  | {
+      type: 'notification_settings';
+      settings: NotificationSettingsState;
     }
   | {
       type: 'error';
@@ -227,6 +416,8 @@ export interface CabSetupDecision {
   cabHigh: number;
   cabLow: number;
   triggerLevel: number;
+  sellTriggerLevel?: number | null;
+  sellTriggerNote?: string;
   proposedEntry: number;
   stopLoss: number;
   takeProfit?: number;
@@ -241,6 +432,7 @@ export interface CabSetupDecision {
   calculatedLotSize: number;
   riskAmountUsd: number;
   riskPctOfEquity: number;
+  sizingBlockedReason?: string;
 }
 
 export interface StrategyRule {
@@ -380,10 +572,118 @@ export interface RoadmapPhase {
   status: 'Active Baseline' | 'In Progress' | 'Planned';
 }
 
+export type NotificationEventType =
+  | 'CAB_GENERATED'
+  | 'CAB_TRIGGER_CONFIRMED'
+  | 'CAB_CONFIRMED'
+  | 'ENTRY_EXECUTED'
+  | 'PARTIAL_FILL'
+  | 'ORDER_REJECTED'
+  | 'RISK_REJECTED'
+  | 'BROKER_REJECTED'
+  | 'SETUP_INVALIDATED'
+  | 'CAB_INVALIDATED'
+  | 'STOP_LOSS_MODIFIED'
+  | 'SL_MODIFIED'
+  | 'TAKE_PROFIT_MODIFIED'
+  | 'TP_MODIFIED'
+  | 'PARTIAL_CLOSE'
+  | 'TRADE_CLOSED'
+  | 'BROKER_DISCONNECTED'
+  | 'BROKER_RECONNECTED'
+  | 'BROKER_STATUS'
+  | 'MARKET_DATA_STALE'
+  | 'MARKET_FEED_STATUS'
+  | 'EMERGENCY_STOP_ACTIVATED'
+  | 'EMERGENCY_STOP'
+  | 'REAL_ENVIRONMENT_OPENED'
+  | 'REAL_ENVIRONMENT_LOCKED'
+  | 'REAL_TRADING_AUTHORIZED'
+  | 'REAL_TRADING_REVOKED'
+  | 'REAL_READINESS_FAILED'
+  | 'DEMO_ENVIRONMENT_TOGGLED';
+
+export type EnvironmentControlStatus = 'OPEN' | 'LOCKED';
+
+export interface EnvironmentControlState {
+  demoStatus: EnvironmentControlStatus;
+  realStatus: EnvironmentControlStatus; // Defaults strictly to 'LOCKED'
+  realTradingAuthorized: boolean; // Defaults strictly to false
+  realBrokerConnected: boolean;
+  realBrokerStatus: 'CONNECTED' | 'DISCONNECTED';
+  realMaskedAccountId: string;
+  realBalance: number;
+  realEquity: number;
+  realFreeMargin: number;
+  realOpenPositionsCount: number;
+  realAggregateRiskPct: number;
+  lastReconciliationAt: string;
+  lockedAt?: string;
+  lockReason?: string;
+}
+
+export interface RealReadinessCheckItem {
+  id: string;
+  name: string;
+  passed: boolean;
+  detail: string;
+  critical: boolean;
+}
+
+export interface RealOpeningReadinessResult {
+  passed: boolean;
+  timestamp: string;
+  checks: RealReadinessCheckItem[];
+  rejectionReason?: string;
+}
+
+export type NotificationDeliveryStatus = 'DELIVERED' | 'QUEUED' | 'ACKNOWLEDGED';
+
+export interface EnvironmentNotificationConfig {
+  enabled: boolean;
+  cabAlertSound: boolean;
+  entryExecutionSound: boolean;
+  desktopNotifications: boolean;
+  eventFilter: 'ALL' | 'CAB' | 'EXEC' | 'ALERT';
+}
+
+export interface NotificationSettingsState {
+  demo: EnvironmentNotificationConfig;
+  real: EnvironmentNotificationConfig;
+  soundMuted: boolean;
+}
+
+export interface CabNotification {
+  id: string;
+  eventId: string; // Idempotency key
+  eventType: NotificationEventType;
+  title: string;
+  message: string;
+  instrumentId?: string;
+  symbol?: string;
+  timeframe?: Timeframe;
+  cabId?: string;
+  tradeId?: string;
+  brokerOrderId?: string;
+  brokerPositionId?: string;
+  direction?: 'BUY' | 'SELL' | 'LONG' | 'SHORT' | 'BULLISH' | 'BEARISH';
+  environment: EnvironmentMode; // Strictly DEMO or REAL
+  brokerName?: string;
+  maskedAccountId?: string;
+  deliveryStatus: NotificationDeliveryStatus;
+  read: boolean;
+  sourceTimestampMs: number;
+  createdAt: string;
+  nyTimeString: string;
+  utcTimeString: string;
+  metadata?: Record<string, unknown>;
+}
+
 export interface AppStateSnapshot {
   account: BrokerAccount;
   autopilot: AutopilotState;
   riskSettings: RiskSettings;
+  feedThresholds?: FeedThresholds;
   capitalEvents: CapitalEvent[];
   instruments: InstrumentSpec[];
   strategyVersions: StrategyVersion[];
@@ -395,4 +695,7 @@ export interface AppStateSnapshot {
   auditLogs: AuditLogEntry[];
   roadmap: RoadmapPhase[];
   drawings?: Record<string, ChartDrawing[]>;
+  notifications: CabNotification[];
+  notificationSettings?: NotificationSettingsState;
+  environmentControls?: EnvironmentControlState;
 }

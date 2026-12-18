@@ -1,29 +1,43 @@
 import fs from 'fs';
 import path from 'path';
-import type { AppStateSnapshot, AuditLogEntry } from '../src/types/cabnexa.ts';
+import type {
+  AppStateSnapshot,
+  AuditLogEntry,
+  CabNotification,
+  EnvironmentControlState,
+  EnvironmentMode,
+  NotificationDeliveryStatus,
+  NotificationEventType,
+  NotificationSettingsState,
+  Timeframe,
+} from '../src/types/cabnexa.ts';
+import { formatNyDateTime } from '../src/utils/timezone.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 const STATE_FILE = path.join(DATA_DIR, 'cabnexa_state.json');
 
-function createInitialState(): AppStateSnapshot {
+export function createInitialState(): AppStateSnapshot {
   const now = new Date().toISOString();
 
   return {
     account: {
       environment: 'DEMO',
       realModeEnabled: false,
-      brokerName: 'Exness Demo (Target)',
-      platform: 'MT5 Bridge Pending · Public Exchange Proxy Feed',
+      brokerName: 'Exness Demo (EXNESS BRIDGE: DISCONNECTED)',
+      platform: 'DEMO · Chart Observation Only · EXNESS BRIDGE: DISCONNECTED',
       maskedAccountId: 'EXN-DEMO-••••4821',
       currency: 'USD',
       balance: 25000.0,
       equity: 25142.8,
       freeMargin: 24318.4,
       marginLevelPct: 3049.8,
-      connected: true,
-      gatewayStatus: 'Healthy',
+      connected: false,
+      exnessBridgeConnected: false,
+      exnessBridgeStatus: 'DISCONNECTED',
+      chartObservationActive: true,
+      gatewayStatus: 'Disconnected',
       lastSyncAt: now,
-      dataFreshnessSec: 0,
+      dataFreshnessSec: 999,
     },
     autopilot: {
       scanningEnabled: true,
@@ -44,6 +58,12 @@ function createInitialState(): AppStateSnapshot {
       capitalProtectionScaleFactor: 0.5,
       updatedAt: now,
       version: 1,
+    },
+    feedThresholds: {
+      freshMs: Number(process.env.FEED_FRESH_THRESHOLD_MS || 1000) || 1000,
+      delayedMs: Number(process.env.FEED_DELAYED_THRESHOLD_MS || 3000) || 3000,
+      staleMs: Number(process.env.FEED_DELAYED_THRESHOLD_MS || 3000) || 3000,
+      disconnectMs: Number(process.env.FEED_HEARTBEAT_TIMEOUT_MS || 12000) || 12000,
     },
     capitalEvents: [
       {
@@ -73,11 +93,11 @@ function createInitialState(): AppStateSnapshot {
         tickSize: 0.01,
         tickValueUsd: 1.0,
         profitCurrency: 'USD',
-        volumeBasis: 'Exchange Trade Volume (PAXGUSDT Proxy · Non-Exness)',
+        volumeBasis: 'PAXGUSDT — GOLD PROXY (Exchange Trade Volume · Non-Broker)',
         typicalSpreadPoints: 18,
         maxAllowedSpreadPoints: 35,
         sessions: 'Sun 23:00 – Fri 21:55 UTC (Daily 22:00–23:00 break)',
-        allowedTimeframes: ['M5', 'M15', 'M30', 'H1'],
+        allowedTimeframes: ['M1', 'M3', 'M5', 'M15', 'M30', 'H1'],
         checklist: {
           brokerSymbolVerified: true,
           contractSpecsKnown: true,
@@ -85,6 +105,17 @@ function createInitialState(): AppStateSnapshot {
           marketDataAndVolumeIdentified: true,
           strategyTimeframeConfigured: true,
           historicalDataAvailable: true,
+        },
+        exnessValidation: {
+          brokerSymbolChecked: false,
+          bidAskChecked: false,
+          contractSpecsChecked: false,
+          tickSizeChecked: false,
+          tickValueChecked: false,
+          volumeStepChecked: false,
+          environmentChecked: false,
+          verified: false,
+          note: 'Unverified against live Exness MT5 bridge; proxy observation only.',
         },
       },
       {
@@ -100,7 +131,7 @@ function createInitialState(): AppStateSnapshot {
         tickSize: 0.00001,
         tickValueUsd: 1.0,
         profitCurrency: 'USD',
-        volumeBasis: 'Exchange Trade Volume (EURUSDT Proxy · Non-Exness)',
+        volumeBasis: 'EURUSDT — EUR PROXY (Exchange Trade Volume · Non-Broker)',
         typicalSpreadPoints: 8,
         maxAllowedSpreadPoints: 18,
         sessions: '24/5 FX Session (London/NY priority)',
@@ -112,6 +143,17 @@ function createInitialState(): AppStateSnapshot {
           marketDataAndVolumeIdentified: true,
           strategyTimeframeConfigured: true,
           historicalDataAvailable: true,
+        },
+        exnessValidation: {
+          brokerSymbolChecked: false,
+          bidAskChecked: false,
+          contractSpecsChecked: false,
+          tickSizeChecked: false,
+          tickValueChecked: false,
+          volumeStepChecked: false,
+          environmentChecked: false,
+          verified: false,
+          note: 'Unverified against live Exness MT5 bridge; reference/proxy observation only.',
         },
       },
       {
@@ -140,6 +182,17 @@ function createInitialState(): AppStateSnapshot {
           strategyTimeframeConfigured: false,
           historicalDataAvailable: false,
         },
+        exnessValidation: {
+          brokerSymbolChecked: false,
+          bidAskChecked: false,
+          contractSpecsChecked: false,
+          tickSizeChecked: false,
+          tickValueChecked: false,
+          volumeStepChecked: false,
+          environmentChecked: false,
+          verified: false,
+          note: 'Underlying index and Exness broker symbol are unconfirmed.',
+        },
         validationNote:
           'PRD Open Item: Underlying index is not confirmed (do not assume Nasdaq-100). Blocked from scanning and trading until owner resolves broker symbol.',
       },
@@ -156,11 +209,11 @@ function createInitialState(): AppStateSnapshot {
         tickSize: 0.1,
         tickValueUsd: 0.1,
         profitCurrency: 'USD',
-        volumeBasis: 'Exchange Trade Volume (BTCUSDT · Non-Exness)',
+        volumeBasis: 'BTCUSDT — CRYPTO PROXY (Exchange Trade Volume · Non-Broker)',
         typicalSpreadPoints: 180,
         maxAllowedSpreadPoints: 350,
         sessions: '24/7 Continuous',
-        allowedTimeframes: ['M5', 'M15', 'M30', 'H1'],
+        allowedTimeframes: ['M1', 'M3', 'M5', 'M15', 'M30', 'H1'],
         checklist: {
           brokerSymbolVerified: true,
           contractSpecsKnown: true,
@@ -168,6 +221,17 @@ function createInitialState(): AppStateSnapshot {
           marketDataAndVolumeIdentified: true,
           strategyTimeframeConfigured: true,
           historicalDataAvailable: true,
+        },
+        exnessValidation: {
+          brokerSymbolChecked: false,
+          bidAskChecked: false,
+          contractSpecsChecked: false,
+          tickSizeChecked: false,
+          tickValueChecked: false,
+          volumeStepChecked: false,
+          environmentChecked: false,
+          verified: false,
+          note: 'Unverified against live Exness MT5 bridge; proxy observation only.',
         },
       },
       {
@@ -183,11 +247,11 @@ function createInitialState(): AppStateSnapshot {
         tickSize: 0.01,
         tickValueUsd: 0.01,
         profitCurrency: 'USD',
-        volumeBasis: 'Exchange Trade Volume (ETHUSDT · Non-Exness)',
+        volumeBasis: 'ETHUSDT — CRYPTO PROXY (Exchange Trade Volume · Non-Broker)',
         typicalSpreadPoints: 25,
         maxAllowedSpreadPoints: 60,
         sessions: '24/7 Continuous',
-        allowedTimeframes: ['M5', 'M15', 'M30', 'H1'],
+        allowedTimeframes: ['M1', 'M3', 'M5', 'M15', 'M30', 'H1'],
         checklist: {
           brokerSymbolVerified: true,
           contractSpecsKnown: true,
@@ -195,6 +259,17 @@ function createInitialState(): AppStateSnapshot {
           marketDataAndVolumeIdentified: true,
           strategyTimeframeConfigured: true,
           historicalDataAvailable: true,
+        },
+        exnessValidation: {
+          brokerSymbolChecked: false,
+          bidAskChecked: false,
+          contractSpecsChecked: false,
+          tickSizeChecked: false,
+          tickValueChecked: false,
+          volumeStepChecked: false,
+          environmentChecked: false,
+          verified: false,
+          note: 'Unverified against live Exness MT5 bridge; proxy observation only.',
         },
       },
     ],
@@ -610,7 +685,177 @@ function createInitialState(): AppStateSnapshot {
       },
     ],
     drawings: {},
+    notificationSettings: {
+      demo: {
+        enabled: true,
+        cabAlertSound: true,
+        entryExecutionSound: true,
+        desktopNotifications: true,
+        eventFilter: 'ALL',
+      },
+      real: {
+        enabled: true,
+        cabAlertSound: true,
+        entryExecutionSound: true,
+        desktopNotifications: true,
+        eventFilter: 'ALL',
+      },
+      soundMuted: false,
+    },
+    notifications: [
+      {
+        id: 'NOTIF-INIT-01',
+        eventId: 'CAB-NOTIF-GOLD-01',
+        eventType: 'CAB_GENERATED',
+        title: 'CAB Generated: GOLD/USD (M15)',
+        message: 'Selling Climax absorption detected at 2625 support with 2.4x relative tick volume.',
+        instrumentId: 'inst-gold',
+        symbol: 'GOLD/USD',
+        timeframe: 'M15',
+        cabId: 'CAB-XAUUSDm-M15-HIST-01',
+        direction: 'BUY',
+        environment: 'DEMO',
+        brokerName: 'Exness Demo',
+        maskedAccountId: 'EXN-DEMO-••••4821',
+        deliveryStatus: 'DELIVERED',
+        read: false,
+        sourceTimestampMs: Date.now() - 3600000,
+        createdAt: new Date(Date.now() - 3600000).toISOString(),
+        nyTimeString: '2026-12-18 08:30:00 EDT (UTC-4)',
+        utcTimeString: '2026-12-18 12:30:00 UTC',
+      },
+      {
+        id: 'NOTIF-INIT-02',
+        eventId: 'EXEC-NOTIF-POS-1041',
+        eventType: 'ENTRY_EXECUTED',
+        title: 'Entry Executed: GOLD/USD (LONG 0.12 lots)',
+        message: 'Broker confirmed fill @ 2634.80. Mandatory Stop Loss attached at 2624.50 (Risk: 0.5%).',
+        instrumentId: 'inst-gold',
+        symbol: 'GOLD/USD',
+        timeframe: 'M15',
+        tradeId: 'POS-DEMO-1041',
+        brokerOrderId: 'ORD-EXN-9021',
+        brokerPositionId: 'POS-DEMO-1041',
+        direction: 'BUY',
+        environment: 'DEMO',
+        brokerName: 'Exness Demo',
+        maskedAccountId: 'EXN-DEMO-••••4821',
+        deliveryStatus: 'DELIVERED',
+        read: false,
+        sourceTimestampMs: Date.now() - 3000000,
+        createdAt: new Date(Date.now() - 3000000).toISOString(),
+        nyTimeString: '2026-12-18 08:35:00 EDT (UTC-4)',
+        utcTimeString: '2026-12-18 12:35:00 UTC',
+      },
+      {
+        id: 'NOTIF-INIT-03',
+        eventId: 'REAL-INIT-STATUS-01',
+        eventType: 'BROKER_STATUS',
+        title: 'REAL Account Safety Guard: Active',
+        message: 'REAL execution is disabled by default. Real trading requires explicit authorization and authenticated MT5 bridge.',
+        environment: 'REAL',
+        brokerName: 'Exness Real (MT5)',
+        maskedAccountId: 'EXN-REAL-••••9012',
+        deliveryStatus: 'DELIVERED',
+        read: false,
+        sourceTimestampMs: Date.now() - 2400000,
+        createdAt: new Date(Date.now() - 2400000).toISOString(),
+        nyTimeString: '2026-12-18 08:45:00 EDT (UTC-4)',
+        utcTimeString: '2026-12-18 12:45:00 UTC',
+      },
+    ],
+    environmentControls: {
+      demoStatus: 'OPEN',
+      realStatus: 'LOCKED', // ALWAYS LOCKED BY DEFAULT
+      realTradingAuthorized: false,
+      realBrokerConnected: false,
+      realBrokerStatus: 'DISCONNECTED',
+      realMaskedAccountId: 'EXN-REAL-••••9012',
+      realBalance: 50000.0,
+      realEquity: 50000.0,
+      realFreeMargin: 50000.0,
+      realOpenPositionsCount: 0,
+      realAggregateRiskPct: 0.0,
+      lastReconciliationAt: now,
+      lockedAt: now,
+      lockReason: 'Initial setup security baseline: REAL starts strictly LOCKED.',
+    },
   };
+}
+
+export function addNotification(
+  state: AppStateSnapshot,
+  payload: {
+    eventId: string;
+    eventType: NotificationEventType;
+    title: string;
+    message: string;
+    instrumentId?: string;
+    symbol?: string;
+    timeframe?: Timeframe;
+    cabId?: string;
+    tradeId?: string;
+    brokerOrderId?: string;
+    brokerPositionId?: string;
+    direction?: 'BUY' | 'SELL' | 'LONG' | 'SHORT' | 'BULLISH' | 'BEARISH';
+    environment?: EnvironmentMode;
+    brokerName?: string;
+    maskedAccountId?: string;
+    deliveryStatus?: NotificationDeliveryStatus;
+    metadata?: Record<string, unknown>;
+  },
+  wsBroadcast?: (msg: unknown) => void
+): CabNotification | null {
+  if (!state.notifications) state.notifications = [];
+  const env: EnvironmentMode = payload.environment || state.account.environment || 'DEMO';
+
+  // Deduplicate strictly within the target environment
+  if (state.notifications.some((n) => n.eventId === payload.eventId && n.environment === env)) {
+    return null;
+  }
+
+  const nowMs = Date.now();
+  const brokerName =
+    payload.brokerName ||
+    (env === 'REAL' ? 'Exness Real (MT5)' : 'Exness Demo');
+  const maskedAccountId =
+    payload.maskedAccountId ||
+    (env === 'REAL' ? 'EXN-REAL-••••9012' : (state.account.maskedAccountId || 'EXN-DEMO-••••4821'));
+
+  const notif: CabNotification = {
+    id: `NOTIF-${nowMs}-${Math.floor(Math.random() * 1000)}`,
+    eventId: payload.eventId,
+    eventType: payload.eventType,
+    title: payload.title,
+    message: payload.message,
+    instrumentId: payload.instrumentId,
+    symbol: payload.symbol,
+    timeframe: payload.timeframe,
+    cabId: payload.cabId,
+    tradeId: payload.tradeId,
+    brokerOrderId: payload.brokerOrderId,
+    brokerPositionId: payload.brokerPositionId,
+    direction: payload.direction,
+    environment: env,
+    brokerName,
+    maskedAccountId,
+    deliveryStatus: payload.deliveryStatus || 'DELIVERED',
+    read: false,
+    sourceTimestampMs: nowMs,
+    createdAt: new Date(nowMs).toISOString(),
+    nyTimeString: formatNyDateTime(nowMs, { includeSeconds: true, includeOffset: true }),
+    utcTimeString: new Date(nowMs).toISOString(),
+    metadata: payload.metadata,
+  };
+
+  state.notifications.unshift(notif);
+  if (state.notifications.length > 400) {
+    state.notifications = state.notifications.slice(0, 400);
+  }
+  if (wsBroadcast) {
+    wsBroadcast({ type: 'notification', notification: notif });
+  }
+  return notif;
 }
 
 export function loadState(): AppStateSnapshot {
@@ -626,6 +871,79 @@ export function loadState(): AppStateSnapshot {
     const raw = fs.readFileSync(STATE_FILE, 'utf-8');
     const parsed = JSON.parse(raw) as AppStateSnapshot;
     if (!parsed.drawings) parsed.drawings = {};
+    if (!parsed.notifications) parsed.notifications = [];
+    if (!parsed.notificationSettings) {
+      parsed.notificationSettings = {
+        demo: {
+          enabled: true,
+          cabAlertSound: true,
+          entryExecutionSound: true,
+          desktopNotifications: true,
+          eventFilter: 'ALL',
+        },
+        real: {
+          enabled: true,
+          cabAlertSound: true,
+          entryExecutionSound: true,
+          desktopNotifications: true,
+          eventFilter: 'ALL',
+        },
+        soundMuted: false,
+      };
+    }
+    for (const notif of parsed.notifications) {
+      if (!notif.environment) notif.environment = 'DEMO';
+      if (!notif.deliveryStatus) notif.deliveryStatus = 'DELIVERED';
+      if (!notif.brokerName) {
+        notif.brokerName = notif.environment === 'REAL' ? 'Exness Real (MT5)' : 'Exness Demo';
+      }
+      if (!notif.maskedAccountId) {
+        notif.maskedAccountId =
+          notif.environment === 'REAL' ? 'EXN-REAL-••••9012' : 'EXN-DEMO-••••4821';
+      }
+    }
+    if (!parsed.feedThresholds) {
+      parsed.feedThresholds = {
+        freshMs: Number(process.env.FEED_FRESH_THRESHOLD_MS || 1000) || 1000,
+        delayedMs: Number(process.env.FEED_DELAYED_THRESHOLD_MS || 3000) || 3000,
+        staleMs: Number(process.env.FEED_DELAYED_THRESHOLD_MS || 3000) || 3000,
+        disconnectMs: Number(process.env.FEED_HEARTBEAT_TIMEOUT_MS || 12000) || 12000,
+      };
+    }
+    if (typeof parsed.account.exnessBridgeConnected !== 'boolean') {
+      parsed.account.exnessBridgeConnected = false;
+    }
+    if (!parsed.account.exnessBridgeStatus) {
+      parsed.account.exnessBridgeStatus = parsed.account.exnessBridgeConnected
+        ? 'CONNECTED'
+        : 'DISCONNECTED';
+    }
+    if (typeof parsed.account.chartObservationActive !== 'boolean') {
+      parsed.account.chartObservationActive = true;
+    }
+    // Never leave stale connected=true if Exness bridge is disconnected
+    if (!parsed.account.exnessBridgeConnected) {
+      parsed.account.connected = false;
+      parsed.account.gatewayStatus = 'Disconnected';
+    }
+    for (const inst of parsed.instruments) {
+      if (inst.status === 'Active') {
+        inst.allowedTimeframes = ['M1', 'M3', 'M5', 'M15', 'M30', 'H1'];
+      }
+      if (!inst.exnessValidation) {
+        inst.exnessValidation = {
+          brokerSymbolChecked: false,
+          bidAskChecked: false,
+          contractSpecsChecked: false,
+          tickSizeChecked: false,
+          tickValueChecked: false,
+          volumeStepChecked: false,
+          environmentChecked: false,
+          verified: false,
+          note: 'Unverified against live Exness MT5 bridge.',
+        };
+      }
+    }
     return parsed;
   } catch {
     const initial = createInitialState();

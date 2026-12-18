@@ -1,14 +1,82 @@
-import React from 'react';
-import { ArrowUpRight, Lock, Pause, Play, RefreshCw, Wifi, WifiOff } from 'lucide-react';
-import type { AppStateSnapshot, NavSection } from '../types/cabnexa';
+import React, { useEffect, useState } from 'react';
+import {
+  Activity,
+  ArrowUpRight,
+  Lock,
+  Pause,
+  Play,
+  RefreshCw,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
+import type {
+  AppStateSnapshot,
+  CandleBar,
+  FeedStatus,
+  FeedThresholds,
+  NavSection,
+  QuoteSnapshot,
+  TradeSnapshot,
+  VolumeSourceType,
+} from '../types/cabnexa';
+import {
+  formatNyBarTime,
+  formatNyDateTime,
+  formatNyHms,
+  formatNyHmsMs,
+  formatUtcBarTime,
+  formatUtcHms,
+  getNewYorkZoneInfo,
+} from '../utils/timezone';
 
 interface DashboardViewProps {
   state: AppStateSnapshot;
   onNavigate: (section: NavSection) => void;
   onToggleAutopilot: (field: 'scanningEnabled' | 'newEntriesEnabled') => void;
   onToggleBroker: () => void;
+  onToggleObservation?: () => void;
   onRunScan: () => void;
   scanningBusy: boolean;
+}
+
+interface DiagnosticsInstrumentRow {
+  instrumentId: string;
+  requestedLabel: string;
+  brokerSymbol: string;
+  status: string;
+  validated: boolean;
+  providerType: 'OANDA_V20' | 'EXNESS_BRIDGE' | 'PUBLIC_PROXY';
+  dataClassification: 'PROXY_DATA' | 'OANDA_REFERENCE' | 'EXNESS_BROKER';
+  isProxyData: boolean;
+  proxyWarningLabel: string | null;
+  feedStatus: FeedStatus;
+  actualSource: string;
+  chartReferenceLabel: string;
+  executionBrokerLabel: string;
+  exnessBridgeConnected: boolean;
+  volumeSourceType: VolumeSourceType;
+  volumeAvailable: boolean;
+  lastQuote: QuoteSnapshot | null;
+  lastTrade: TradeSnapshot | null;
+  quoteCount60s: number;
+  tradeCount60s: number;
+  totalQuoteEvents: number;
+  totalTradeEvents: number;
+  lastTickReceivedAtMs: number | null;
+  lastQuoteReceiptMs: number | null;
+  lastSourceTimestampMs: number | null;
+  lastGenuineSourceEventAgeMs: number | null;
+  latestBar: CandleBar | null;
+  bucketAligned: boolean;
+}
+
+interface DashboardDiagnosticsResponse {
+  serverTimeMs: number;
+  serverTimeNy: string;
+  exnessBridgeConnected: boolean;
+  chartObservationActive: boolean;
+  thresholds: FeedThresholds;
+  instruments: DiagnosticsInstrumentRow[];
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -16,12 +84,45 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigate,
   onToggleAutopilot,
   onToggleBroker,
+  onToggleObservation,
   onRunScan,
   scanningBusy,
 }) => {
   const { account, autopilot, riskSettings, positions, setups, biasReports, auditLogs, instruments } =
     state;
 
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [diag, setDiag] = useState<DashboardDiagnosticsResponse | null>(null);
+  const [selectedDiagId, setSelectedDiagId] = useState<string>('inst-gold');
+
+  useEffect(() => {
+    const clock = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(clock);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    const loadDiag = async () => {
+      try {
+        const res = await fetch('/api/market-diagnostics?timeframe=M1');
+        if (!res.ok) return;
+        const json = (await res.json()) as DashboardDiagnosticsResponse;
+        if (!cancelled) {
+          setDiag(json);
+        }
+      } catch {
+        // Ignore transient poll errors; next interval retries
+      }
+    };
+    loadDiag();
+    const timer = window.setInterval(loadDiag, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, []);
+
+  const nyZone = getNewYorkZoneInfo(nowMs);
   const openPositions = positions.filter((p) => p.status === 'OPEN');
   const closedPositions = positions.filter((p) => p.status === 'CLOSED');
 
@@ -43,26 +144,92 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   const latestBias = biasReports[0];
 
+  const activeDiagRows = diag?.instruments.filter((r) => r.status === 'Active' && r.validated) ?? [];
+  const selectedDiag =
+    activeDiagRows.find((r) => r.instrumentId === selectedDiagId) ?? activeDiagRows[0] ?? null;
+
+  const feedStatusBadgeClass = (status?: FeedStatus) => {
+    switch (status) {
+      case 'FRESH':
+        return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40';
+      case 'DELAYED':
+        return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40';
+      case 'STALE':
+      case 'RECONNECTING':
+        return 'bg-orange-500/15 text-orange-700 dark:text-orange-300 border-orange-500/40';
+      default:
+        return 'bg-red-500/15 text-red-700 dark:text-red-300 border-red-500/40';
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Environment & Account Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
         <div>
-          <div className="text-xs font-mono text-slate-500 dark:text-slate-400">
-            {account.environment} ACCOUNT · {account.maskedAccountId} · {account.platform}
+          <div className="flex flex-wrap items-center gap-2 text-xs font-mono">
+            <span className="font-semibold text-slate-800 dark:text-slate-200">
+              {account.environment} ENVIRONMENT
+            </span>
+            <span aria-hidden="true" className="text-slate-400">
+              ·
+            </span>
+            <span className="text-slate-500 dark:text-slate-400">{account.maskedAccountId}</span>
+            <span aria-hidden="true" className="text-slate-400">
+              ·
+            </span>
+            <span
+              className={`font-semibold ${
+                account.exnessBridgeConnected
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-red-600 dark:text-red-400'
+              }`}
+            >
+              EXNESS BRIDGE: {account.exnessBridgeStatus}
+            </span>
+            <span aria-hidden="true" className="text-slate-400">
+              ·
+            </span>
+            <span className="text-slate-500 dark:text-slate-400">
+              REAL: {account.realModeEnabled ? 'ENABLED' : 'DISABLED'}
+            </span>
           </div>
           <h1 className="text-xl font-semibold text-slate-900 dark:text-white mt-0.5">
             Trading Intelligence Overview
           </h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {onToggleObservation && (
+            <button
+              type="button"
+              onClick={onToggleObservation}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            >
+              <Activity className="w-3.5 h-3.5" />
+              <span>
+                {account.chartObservationActive ? 'Pause Chart Observation' : 'Enable Chart Observation'}
+              </span>
+            </button>
+          )}
           <button
             type="button"
             onClick={onToggleBroker}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium transition-colors whitespace-nowrap ${
+              account.exnessBridgeConnected
+                ? 'border-emerald-500/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/30'
+                : 'border-red-300 dark:border-red-900/70 text-red-700 dark:text-red-300 hover:bg-red-50 dark:hover:bg-red-950/30'
+            }`}
           >
-            {account.connected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-            <span>{account.connected ? 'Disconnect Gateway' : 'Reconnect Gateway'}</span>
+            {account.exnessBridgeConnected ? (
+              <Wifi className="w-3.5 h-3.5" />
+            ) : (
+              <WifiOff className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {account.exnessBridgeConnected
+                ? 'Disconnect Exness Bridge'
+                : 'Check Exness Bridge (Disconnected)'}
+            </span>
           </button>
           <button
             type="button"
@@ -77,10 +244,128 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       </div>
 
+      {/* Section 7 Dashboard Clarity Strip: All 12 Market Feed, Source, Broker & Timezone Indicators */}
+      <section className="p-4 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+              Live Market Data Integrity & Source Clarity
+            </h2>
+            {selectedDiag?.isProxyData ? (
+              <span className="px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300 font-mono text-[11px] font-semibold">
+                {selectedDiag.proxyWarningLabel || 'PROXY DATA — NOT BROKER DATA'}
+              </span>
+            ) : selectedDiag ? (
+              <span className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 font-mono text-[11px] font-semibold">
+                {selectedDiag.chartReferenceLabel}
+              </span>
+            ) : null}
+            <span
+              className={`px-2 py-0.5 rounded border font-mono text-[11px] font-semibold ${
+                account.exnessBridgeConnected
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'border-red-500/40 bg-red-500/15 text-red-700 dark:text-red-300'
+              }`}
+            >
+              EXNESS BRIDGE: {account.exnessBridgeStatus}
+            </span>
+            <span
+              className={`px-2 py-0.5 rounded border font-mono text-[11px] font-semibold ${feedStatusBadgeClass(
+                selectedDiag?.feedStatus
+              )}`}
+            >
+              FEED: {selectedDiag?.feedStatus ?? 'LOADING'}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <select
+              value={selectedDiag?.instrumentId ?? selectedDiagId}
+              onChange={(e) => setSelectedDiagId(e.target.value)}
+              aria-label="Inspect dashboard instrument feed"
+              className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono text-xs text-slate-900 dark:text-white"
+            >
+              {activeDiagRows.map((row) => (
+                <option key={row.instrumentId} value={row.instrumentId}>
+                  {row.requestedLabel} ({row.actualSource})
+                </option>
+              ))}
+            </select>
+            <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+              NY: <strong className="text-slate-900 dark:text-white">{formatNyHms(nowMs)} {nyZone.abbr} ({nyZone.offsetLabel})</strong> · UTC: {formatUtcHms(nowMs, true)}
+            </div>
+          </div>
+        </div>
+
+        {selectedDiag && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-3 text-xs font-mono tabular-nums">
+            <div className="p-3 rounded-md bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1">
+              <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
+                Provider & Volume Source
+              </div>
+              <div className="font-semibold text-slate-900 dark:text-white truncate">
+                {selectedDiag.actualSource}
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                Vol: {selectedDiag.volumeSourceType} ({selectedDiag.volumeAvailable ? 'Available' : 'Unavailable'})
+              </div>
+            </div>
+
+            <div className="p-3 rounded-md bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1">
+              <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
+                Last Quote (BBO · Receipt NY/UTC)
+              </div>
+              <div className="font-semibold text-slate-900 dark:text-white">
+                {selectedDiag.lastQuote?.bid != null && selectedDiag.lastQuote?.ask != null
+                  ? `Bid ${selectedDiag.lastQuote.bid} / Ask ${selectedDiag.lastQuote.ask}`
+                  : 'No quote yet'}
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                {selectedDiag.lastQuote
+                  ? `${formatNyHmsMs(selectedDiag.lastQuote.serverReceiptMs, true)} · ${formatUtcHms(selectedDiag.lastQuote.serverReceiptMs, true)} · 60s: ${selectedDiag.quoteCount60s} (${selectedDiag.totalQuoteEvents} tot)`
+                  : `60s Quotes: ${selectedDiag.quoteCount60s}`}
+              </div>
+            </div>
+
+            <div className="p-3 rounded-md bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1">
+              <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
+                Last Genuine Trade (Source NY/UTC)
+              </div>
+              <div className="font-semibold text-slate-900 dark:text-white">
+                {selectedDiag.lastTrade
+                  ? `Px ${selectedDiag.lastTrade.price} · Qty ${selectedDiag.lastTrade.qty}`
+                  : 'N/A (Quote/Tick Stream)'}
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-300">
+                {selectedDiag.lastTrade
+                  ? `${formatNyHmsMs(selectedDiag.lastTrade.sourceTimestampMs, true)} · ${formatUtcHms(selectedDiag.lastTrade.sourceTimestampMs, true)} · 60s: ${selectedDiag.tradeCount60s} (${selectedDiag.totalTradeEvents} tot)`
+                  : `60s Trades: ${selectedDiag.tradeCount60s} (${selectedDiag.totalTradeEvents} tot)`}
+              </div>
+            </div>
+
+            <div className="p-3 rounded-md bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 space-y-1">
+              <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
+                Active M1 Candle (UTC Aligned · NY Shown)
+              </div>
+              <div className="font-semibold text-slate-900 dark:text-white truncate">
+                {selectedDiag.latestBar
+                  ? `O ${selectedDiag.latestBar.open} H ${selectedDiag.latestBar.high} L ${selectedDiag.latestBar.low} C ${selectedDiag.latestBar.close}`
+                  : 'Awaiting M1 Bar'}
+              </div>
+              <div className="text-[11px] text-slate-600 dark:text-slate-300 truncate">
+                {selectedDiag.latestBar
+                  ? `${formatNyBarTime(selectedDiag.latestBar.time)} (${formatUtcBarTime(selectedDiag.latestBar.time)}) · ${selectedDiag.latestBar.completionStatus ?? 'FORMING'} · Vol ${selectedDiag.latestBar.volume}`
+                  : 'No active candle'}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Primary KPI Grid — Tabular Numerals */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <div className="p-4 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Demo Broker Equity</div>
+          <div className="text-xs text-slate-500 dark:text-slate-400">Demo Account Equity</div>
           <div className="text-2xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white mt-1">
             ${account.equity.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
           </div>
@@ -113,7 +398,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="p-4 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800">
           <div className="text-xs text-slate-500 dark:text-slate-400">Unrealised / Realised Net P&L</div>
           <div className="text-2xl font-semibold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-1">
-            +${(unrealisedNet + realisedNet).toFixed(2)}
+            {(unrealisedNet + realisedNet) >= 0 ? '+' : ''}${(unrealisedNet + realisedNet).toFixed(2)}
           </div>
           <div className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-2">
             Gross ${(unrealisedGross + realisedGross).toFixed(2)} · Costs deducted
@@ -141,7 +426,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 Autopilot & Safety Controls
               </h2>
               <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                DEMO ONLY
+                DEMO ONLY · REAL DISABLED
               </span>
             </div>
 
@@ -184,7 +469,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     Automated Demo Entries
                   </div>
                   <div className="text-xs text-slate-500 dark:text-slate-400">
-                    Requires all 6 gates + score &ge; 85
+                    Requires Exness bridge + non-proxy FRESH data + all 6 gates
                   </div>
                 </div>
                 <button
@@ -218,9 +503,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </div>
           </div>
 
-          <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs text-slate-500 dark:text-slate-400 font-mono">
-            <span>Last Scan: {new Date(autopilot.lastScanAt).toLocaleTimeString()}</span>
-            <span>Feed Age: {account.dataFreshnessSec}s</span>
+          <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono">
+            <span>
+              Last Scan: {formatNyDateTime(autopilot.lastScanAt)} ({formatUtcHms(autopilot.lastScanAt, true)})
+            </span>
+            <span>
+              Genuine Event Age:{' '}
+              {selectedDiag?.lastGenuineSourceEventAgeMs != null
+                ? `${Math.round(selectedDiag.lastGenuineSourceEventAgeMs / 1000)}s`
+                : `${account.dataFreshnessSec}s`}
+            </span>
           </div>
         </section>
 
@@ -378,7 +670,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <span>
                     {log.category} · {log.action}
                   </span>
-                  <span>{new Date(log.timestamp).toLocaleTimeString()}</span>
+                  <span>
+                    {formatNyHms(log.timestamp, true)} · {formatUtcHms(log.timestamp, true)}
+                  </span>
                 </div>
                 <div className="text-slate-700 dark:text-slate-300 leading-snug">
                   {log.detail}

@@ -1,9 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   BarChart3,
+  Bell,
   BookOpen,
   Briefcase,
+  Check,
+  CheckCheck,
   Compass,
   FileText,
   Gauge,
@@ -11,13 +14,27 @@ import {
   Menu,
   Moon,
   Radar,
+  Search,
   Settings,
+  Shield,
   ShieldAlert,
   ShieldCheck,
+  Sliders,
   Sun,
+  Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from 'lucide-react';
-import type { AccentPreset, AutopilotState, BrokerAccount, NavSection } from '../types/cabnexa';
+import type {
+  AccentPreset,
+  AutopilotState,
+  BrokerAccount,
+  CabNotification,
+  NavSection,
+  NotificationSettingsState,
+} from '../types/cabnexa';
+import { formatNyHms, formatUtcHms, getNewYorkZoneInfo } from '../utils/timezone';
 
 interface TerminalShellProps {
   activeSection: NavSection;
@@ -29,6 +46,12 @@ interface TerminalShellProps {
   account: BrokerAccount;
   autopilot: AutopilotState;
   onToggleEmergencyStop: () => void;
+  notifications: CabNotification[];
+  notificationSettings?: NotificationSettingsState;
+  onUpdateNotificationSettings?: (settings: NotificationSettingsState) => void;
+  onMarkNotificationRead: (id: string) => void;
+  onMarkAllNotificationsRead: (environment?: 'ALL' | 'DEMO' | 'REAL') => void;
+  onClearNotifications: (environment?: 'ALL' | 'DEMO' | 'REAL') => void;
   children: React.ReactNode;
 }
 
@@ -88,29 +111,171 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
   account,
   autopilot,
   onToggleEmergencyStop,
+  notifications,
+  notificationSettings,
+  onUpdateNotificationSettings,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+  onClearNotifications,
   children,
 }) => {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [notifModalOpen, setNotifModalOpen] = useState(false);
+  const [showSettingsView, setShowSettingsView] = useState(false);
+  const [settingsEnvTab, setSettingsEnvTab] = useState<'DEMO' | 'REAL'>('DEMO');
 
+  const [selectedEnv, setSelectedEnv] = useState<'ALL' | 'DEMO' | 'REAL'>('ALL');
+  const [notifFilter, setNotifFilter] = useState<'ALL' | 'UNREAD' | 'CAB' | 'EXEC' | 'ALERT'>('ALL');
+  const [notifSearch, setNotifSearch] = useState('');
+  const [soundMuted, setSoundMuted] = useState<boolean>(() => {
+    return localStorage.getItem('cabnexa_sound_muted') === 'true';
+  });
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // Local editable settings draft
+  const [localSettings, setLocalSettings] = useState<NotificationSettingsState>(() => {
+    return (
+      notificationSettings || {
+        demo: {
+          enabled: true,
+          cabAlertSound: true,
+          entryExecutionSound: true,
+          desktopNotifications: true,
+          eventFilter: 'ALL',
+        },
+        real: {
+          enabled: true,
+          cabAlertSound: true,
+          entryExecutionSound: true,
+          desktopNotifications: true,
+          eventFilter: 'ALL',
+        },
+        soundMuted: false,
+      }
+    );
+  });
+
+  useEffect(() => {
+    if (notificationSettings) {
+      setLocalSettings(notificationSettings);
+    }
+  }, [notificationSettings]);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const toggleSoundMute = () => {
+    const next = !soundMuted;
+    setSoundMuted(next);
+    localStorage.setItem('cabnexa_sound_muted', String(next));
+    if (onUpdateNotificationSettings) {
+      onUpdateNotificationSettings({
+        ...localSettings,
+        soundMuted: next,
+      });
+    }
+  };
+
+  const handleSaveSettings = () => {
+    if (onUpdateNotificationSettings) {
+      onUpdateNotificationSettings(localSettings);
+    }
+    setShowSettingsView(false);
+  };
+
+  // Environment independent calculation
+  const demoNotifs = notifications.filter((n) => n.environment === 'DEMO');
+  const realNotifs = notifications.filter((n) => n.environment === 'REAL');
+  const demoUnreadCount = demoNotifs.filter((n) => !n.read).length;
+  const realUnreadCount = realNotifs.filter((n) => !n.read).length;
+  const totalUnreadCount = notifications.filter((n) => !n.read).length;
+
+  const envFilteredNotifications = notifications.filter((n) => {
+    if (selectedEnv === 'DEMO') return n.environment === 'DEMO';
+    if (selectedEnv === 'REAL') return n.environment === 'REAL';
+    return true;
+  });
+
+  const filteredNotifications = envFilteredNotifications.filter((n) => {
+    const f = notifFilter;
+    if (f === 'UNREAD' && n.read) return false;
+    if (
+      f === 'CAB' &&
+      n.eventType !== 'CAB_GENERATED' &&
+      n.eventType !== 'CAB_CONFIRMED' &&
+      n.eventType !== 'CAB_TRIGGER_CONFIRMED' &&
+      n.eventType !== 'CAB_INVALIDATED' &&
+      n.eventType !== 'SETUP_INVALIDATED'
+    ) {
+      return false;
+    }
+    if (
+      f === 'EXEC' &&
+      n.eventType !== 'ENTRY_EXECUTED' &&
+      n.eventType !== 'PARTIAL_FILL' &&
+      n.eventType !== 'TRADE_CLOSED' &&
+      n.eventType !== 'PARTIAL_CLOSE'
+    ) {
+      return false;
+    }
+    if (
+      f === 'ALERT' &&
+      n.eventType !== 'EMERGENCY_STOP' &&
+      n.eventType !== 'EMERGENCY_STOP_ACTIVATED' &&
+      n.eventType !== 'BROKER_STATUS' &&
+      n.eventType !== 'BROKER_DISCONNECTED' &&
+      n.eventType !== 'BROKER_RECONNECTED' &&
+      n.eventType !== 'MARKET_FEED_STATUS' &&
+      n.eventType !== 'MARKET_DATA_STALE' &&
+      n.eventType !== 'RISK_REJECTED' &&
+      n.eventType !== 'BROKER_REJECTED' &&
+      n.eventType !== 'ORDER_REJECTED'
+    ) {
+      return false;
+    }
+
+    const q = notifSearch.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      n.title.toLowerCase().includes(q) ||
+      n.message.toLowerCase().includes(q) ||
+      (n.symbol && n.symbol.toLowerCase().includes(q)) ||
+      (n.brokerName && n.brokerName.toLowerCase().includes(q)) ||
+      (n.maskedAccountId && n.maskedAccountId.toLowerCase().includes(q)) ||
+      (n.cabId && n.cabId.toLowerCase().includes(q)) ||
+      (n.tradeId && n.tradeId.toLowerCase().includes(q))
+    );
+  });
+
+  const nyZone = getNewYorkZoneInfo(nowMs);
   const activeLabel =
     NAV_GROUPS.flatMap((g) => g.items).find((i) => i.id === activeSection)?.label ?? 'Dashboard';
 
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between bg-white dark:bg-[#0F1521] border-r border-slate-200 dark:border-slate-800/80">
       <div className="p-4 space-y-6 overflow-y-auto">
-        <div className="flex items-center justify-between px-2 pt-1">
-          <div className="min-w-0">
-            <div className="text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-              CABNEXA
-            </div>
-            <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
-              {account.environment} ENVIRONMENT
+        <div className="flex items-center justify-between px-2 pt-1 gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src="/public/assets/aistudio/image_30326a2d.png"
+              alt="CABNEXA Logo"
+              className="w-8 h-8 rounded-full object-cover shadow-sm shrink-0 border border-slate-200 dark:border-slate-700"
+            />
+            <div className="min-w-0">
+              <div className="text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
+                CABNEXA
+              </div>
+              <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                {account.environment} ENVIRONMENT
+              </div>
             </div>
           </div>
           <button
             type="button"
             onClick={() => setMobileNavOpen(false)}
-            className="lg:hidden p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white"
+            className="lg:hidden p-1.5 rounded-md text-slate-500 hover:text-slate-900 dark:hover:text-white shrink-0"
             aria-label="Close navigation menu"
           >
             <X className="w-4 h-4" />
@@ -158,42 +323,39 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
         </nav>
       </div>
 
-      <div className="p-4 border-t border-slate-200 dark:border-slate-800/80 space-y-2.5 text-xs">
+      <div className="p-4 border-t border-slate-200 dark:border-slate-800/80 space-y-2 text-xs">
         <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
           <span>Real Account</span>
           <span className="font-mono font-medium text-slate-900 dark:text-slate-200">
-            {account.realModeEnabled ? 'ENABLED' : 'LOCKED'}
+            {account.realModeEnabled ? 'ENABLED' : 'DISABLED'}
           </span>
         </div>
         <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-          <span>Broker Gateway</span>
+          <span>Exness Bridge</span>
           <span
-            className={`font-mono font-medium ${
-              account.connected
+            className={`font-mono font-semibold ${
+              account.exnessBridgeConnected
                 ? 'text-emerald-600 dark:text-emerald-400'
-                : 'text-red-600 dark:text-red-400'
+                : 'text-red-500 dark:text-red-400'
             }`}
           >
-            {account.gatewayStatus}
+            {account.exnessBridgeStatus}
           </span>
-        </div>
-        <div className="pt-1 text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-          {account.maskedAccountId}
         </div>
       </div>
     </div>
   );
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:block w-60 shrink-0 sticky top-0 h-screen">
+    <div className="min-h-screen flex bg-slate-50 dark:bg-[#0B0F17] text-slate-900 dark:text-slate-100 font-sans">
+      {/* Desktop Sidebar Navigation */}
+      <aside className="hidden lg:block w-64 shrink-0 sticky top-0 h-screen z-20">
         {sidebarContent}
       </aside>
 
-      {/* Mobile Drawer */}
+      {/* Mobile Drawer Navigation */}
       {mobileNavOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden flex">
+        <div className="fixed inset-0 z-40 lg:hidden flex">
           <div
             className="fixed inset-0 bg-slate-950/60"
             onClick={() => setMobileNavOpen(false)}
@@ -204,7 +366,7 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Contract: Clean breadcrumb left, explicit controls right */}
+        {/* Top Bar */}
         <header className="sticky top-0 z-30 h-14 px-4 sm:px-6 flex items-center justify-between gap-4 bg-white/95 dark:bg-[#0F1521]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800/80">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -222,13 +384,69 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
               <span className="text-slate-400 hidden sm:inline" aria-hidden="true">
                 /
               </span>
-              <span className="hidden sm:inline text-xs font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                {account.environment} · {account.brokerName}
+              <span
+                className={`hidden sm:inline text-xs font-mono whitespace-nowrap ${
+                  account.exnessBridgeConnected
+                    ? 'text-emerald-600 dark:text-emerald-400'
+                    : 'text-red-600 dark:text-red-400'
+                }`}
+              >
+                {account.environment} ·{' '}
+                {account.exnessBridgeConnected
+                  ? 'EXNESS BRIDGE: CONNECTED'
+                  : 'EXNESS BRIDGE: DISCONNECTED'}
               </span>
             </div>
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
+            <div
+              className="hidden xl:flex items-center gap-2 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap"
+              title="Display timezone: America/New_York (automatic EDT/EST DST). Internal candles and storage remain UTC."
+            >
+              <span className="font-semibold text-slate-900 dark:text-white">
+                {formatNyHms(nowMs)} {nyZone.abbr} ({nyZone.offsetLabel})
+              </span>
+              <span className="text-slate-400" aria-hidden="true">
+                ·
+              </span>
+              <span>{formatUtcHms(nowMs, true)}</span>
+            </div>
+
+            {/* Notification Bell Button with Independent DEMO & REAL unread indicators */}
+            <button
+              type="button"
+              onClick={() => {
+                setShowSettingsView(false);
+                setNotifModalOpen(true);
+              }}
+              aria-label="Open notification centre"
+              title={`Notification Centre: ${demoUnreadCount} Demo unread, ${realUnreadCount} Real unread`}
+              className="relative p-2 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors flex items-center gap-1.5"
+            >
+              <Bell className="w-4 h-4" />
+              {totalUnreadCount > 0 && (
+                <div className="flex items-center gap-1">
+                  {demoUnreadCount > 0 && (
+                    <span
+                      title={`${demoUnreadCount} unread DEMO notifications`}
+                      className="px-1 py-0.2 rounded bg-blue-600 text-white font-mono text-[9px] font-bold leading-none"
+                    >
+                      D:{demoUnreadCount}
+                    </span>
+                  )}
+                  {realUnreadCount > 0 && (
+                    <span
+                      title={`${realUnreadCount} unread REAL notifications`}
+                      className="px-1 py-0.2 rounded bg-amber-600 text-white font-mono text-[9px] font-bold leading-none"
+                    >
+                      R:{realUnreadCount}
+                    </span>
+                  )}
+                </div>
+              )}
+            </button>
+
             {/* Accent Preset Selector */}
             <div
               className="hidden md:flex items-center gap-1.5 px-2 py-1 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50"
@@ -289,13 +507,23 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
           </div>
         </header>
 
-        {/* Emergency Lock Banner if active */}
+        {/* Emergency Stop Warning Banner */}
         {autopilot.emergencyStopLocked && (
-          <div className="px-4 sm:px-6 py-2.5 bg-red-600 text-white text-xs font-medium flex items-center justify-between gap-4">
-            <span>
-              EMERGENCY STOP LOCK ACTIVE — All new demo entries are blocked. Existing position protection remains monitored.
-            </span>
-            <span className="font-mono whitespace-nowrap">RESTART-PERSISTENT LOCK</span>
+          <div className="bg-red-600 text-white px-4 py-2.5 flex items-center justify-between text-xs font-medium shadow-inner">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>
+                EMERGENCY STOP LOCKED: All autonomous scanning and entry execution are blocked.
+                {autopilot.lockReason ? ` (${autopilot.lockReason})` : ''}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={onToggleEmergencyStop}
+              className="px-2.5 py-1 rounded bg-white text-red-700 text-[11px] font-bold hover:bg-red-50"
+            >
+              Unlock Terminal
+            </button>
           </div>
         )}
 
@@ -303,6 +531,644 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
           {children}
         </main>
       </div>
+
+      {/* Notification Centre Modal with DEMO & REAL Support */}
+      {notifModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-sm">
+          <div className="relative w-full max-w-3xl max-h-[88vh] flex flex-col rounded-xl bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden text-xs">
+            {/* Modal Header */}
+            <div className="p-4 sm:p-5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Bell className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <div className="min-w-0">
+                  <h2 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+                    CABNEXA Notification Centre
+                  </h2>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    Strict DEMO & REAL Exness signal delivery, verified broker fills, and alerts
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowSettingsView(!showSettingsView)}
+                  title="Configure DEMO & REAL notification preferences"
+                  className={`p-2 rounded-md border transition-colors flex items-center gap-1.5 ${
+                    showSettingsView
+                      ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 border-transparent'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Sliders className="w-4 h-4" />
+                  <span className="hidden sm:inline font-medium">Settings</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={toggleSoundMute}
+                  title={soundMuted ? 'Unmute master alert sounds' : 'Mute master alert sounds'}
+                  className="p-2 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  {soundMuted ? (
+                    <VolumeX className="w-4 h-4 text-red-500" />
+                  ) : (
+                    <Volume2 className="w-4 h-4 text-emerald-600" />
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setNotifModalOpen(false)}
+                  className="p-2 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                  aria-label="Close modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Content Body: Either Settings View or Live Feed View */}
+            {showSettingsView ? (
+              <div className="flex-1 overflow-y-auto p-5 space-y-5 bg-slate-50 dark:bg-slate-900/40">
+                {/* Settings Environment Sub-tabs */}
+                <div className="flex items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-3">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSettingsEnvTab('DEMO')}
+                      className={`px-3 py-1.5 rounded-md font-bold transition-all text-xs flex items-center gap-1.5 ${
+                        settingsEnvTab === 'DEMO'
+                          ? 'bg-blue-600 text-white shadow-sm'
+                          : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <span>DEMO Settings</span>
+                      <span className="text-[10px] opacity-80">(Exness Demo)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSettingsEnvTab('REAL')}
+                      className={`px-3 py-1.5 rounded-md font-bold transition-all text-xs flex items-center gap-1.5 ${
+                        settingsEnvTab === 'REAL'
+                          ? 'bg-amber-600 text-white shadow-sm'
+                          : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border border-slate-200 dark:border-slate-700'
+                      }`}
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                      <span>REAL Settings</span>
+                      <span className="text-[10px] opacity-80">(Exness Real)</span>
+                    </button>
+                  </div>
+
+                  <span className="text-[11px] font-mono text-slate-500">
+                    Independent Environment Controls
+                  </span>
+                </div>
+
+                {/* Safety disclosure */}
+                <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs space-y-1">
+                  <div className="font-semibold text-slate-900 dark:text-white flex items-center gap-1.5">
+                    <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                    <span>Safety Architecture & Isolation</span>
+                  </div>
+                  <p className="text-slate-600 dark:text-slate-400 leading-relaxed text-[11px]">
+                    Disabling notifications does not disable market monitoring, trading safety controls, or broker reconciliation.
+                    REAL notifications can be enabled independently of REAL trading authorization.
+                    REAL execution remains disabled by default (<span className="font-mono text-red-500">realModeEnabled: false</span>) and requires an authenticated Exness Real MT5 bridge session.
+                    The immutable 2% maximum combined open-risk ceiling is continuously enforced.
+                  </p>
+                </div>
+
+                {/* Config Controls for selected environment */}
+                {settingsEnvTab === 'DEMO' ? (
+                  <div className="space-y-4 bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-800">
+                    <h3 className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <span className="w-2.5 h-2.5 rounded-full bg-blue-500" />
+                      DEMO Environment Notification Configuration
+                    </h3>
+
+                    <div className="space-y-3">
+                      <label className="flex items-center justify-between p-2 rounded hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer">
+                        <div>
+                          <div className="font-medium text-slate-900 dark:text-white">
+                            Enable DEMO Notifications
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Deliver in-app real-time alerts for Demo setups and executions
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={localSettings.demo.enabled}
+                          onChange={(e) =>
+                            setLocalSettings({
+                              ...localSettings,
+                              demo: { ...localSettings.demo, enabled: e.target.checked },
+                            })
+                          }
+                          className="w-4 h-4 accent-blue-600 rounded"
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between p-2 rounded hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer">
+                        <div>
+                          <div className="font-medium text-slate-900 dark:text-white">
+                            DEMO CAB Alert Sound (Chime)
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Audible double sine chime when valid Demo CAB setup is detected
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={localSettings.demo.cabAlertSound}
+                          onChange={(e) =>
+                            setLocalSettings({
+                              ...localSettings,
+                              demo: { ...localSettings.demo, cabAlertSound: e.target.checked },
+                            })
+                          }
+                          className="w-4 h-4 accent-blue-600 rounded"
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between p-2 rounded hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer">
+                        <div>
+                          <div className="font-medium text-slate-900 dark:text-white">
+                            DEMO Entry Execution Sound (Fanfare)
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Audible fanfare chime strictly upon broker-confirmed demo fill
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={localSettings.demo.entryExecutionSound}
+                          onChange={(e) =>
+                            setLocalSettings({
+                              ...localSettings,
+                              demo: { ...localSettings.demo, entryExecutionSound: e.target.checked },
+                            })
+                          }
+                          className="w-4 h-4 accent-blue-600 rounded"
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between p-2 rounded hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer">
+                        <div>
+                          <div className="font-medium text-slate-900 dark:text-white">
+                            Desktop Push Notifications
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Send desktop browser alerts with [DEMO] identifier prefix
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={localSettings.demo.desktopNotifications}
+                          onChange={(e) => {
+                            if (e.target.checked && 'Notification' in window && Notification.permission !== 'granted') {
+                              Notification.requestPermission();
+                            }
+                            setLocalSettings({
+                              ...localSettings,
+                              demo: { ...localSettings.demo, desktopNotifications: e.target.checked },
+                            })
+                          }}
+                          className="w-4 h-4 accent-blue-600 rounded"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-4 bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-800">
+                    <h3 className="font-bold text-slate-900 dark:text-white flex items-center gap-2">
+                      <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
+                      REAL Environment Notification Configuration
+                    </h3>
+
+                    <div className="space-y-3">
+                      <label className="flex items-center justify-between p-2 rounded hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer">
+                        <div>
+                          <div className="font-medium text-slate-900 dark:text-white">
+                            Enable REAL Notifications
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Monitor real market data and real broker events independently of execution
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={localSettings.real.enabled}
+                          onChange={(e) =>
+                            setLocalSettings({
+                              ...localSettings,
+                              real: { ...localSettings.real, enabled: e.target.checked },
+                            })
+                          }
+                          className="w-4 h-4 accent-amber-600 rounded"
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between p-2 rounded hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer">
+                        <div>
+                          <div className="font-medium text-slate-900 dark:text-white">
+                            REAL CAB Alert Sound (Chime)
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Audible chime for setups detected on authenticated REAL broker feed
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={localSettings.real.cabAlertSound}
+                          onChange={(e) =>
+                            setLocalSettings({
+                              ...localSettings,
+                              real: { ...localSettings.real, cabAlertSound: e.target.checked },
+                            })
+                          }
+                          className="w-4 h-4 accent-amber-600 rounded"
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between p-2 rounded hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer">
+                        <div>
+                          <div className="font-medium text-slate-900 dark:text-white">
+                            REAL Entry Execution Sound (Fanfare)
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Only triggered upon authenticated REAL broker confirmed fills
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={localSettings.real.entryExecutionSound}
+                          onChange={(e) =>
+                            setLocalSettings({
+                              ...localSettings,
+                              real: { ...localSettings.real, entryExecutionSound: e.target.checked },
+                            })
+                          }
+                          className="w-4 h-4 accent-amber-600 rounded"
+                        />
+                      </label>
+
+                      <label className="flex items-center justify-between p-2 rounded hover:bg-slate-50 dark:hover:bg-slate-800/50 cursor-pointer">
+                        <div>
+                          <div className="font-medium text-slate-900 dark:text-white">
+                            Desktop Push Notifications
+                          </div>
+                          <div className="text-[11px] text-slate-500">
+                            Send desktop browser alerts with [REAL] identifier prefix
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={localSettings.real.desktopNotifications}
+                          onChange={(e) => {
+                            if (e.target.checked && 'Notification' in window && Notification.permission !== 'granted') {
+                              Notification.requestPermission();
+                            }
+                            setLocalSettings({
+                              ...localSettings,
+                              real: { ...localSettings.real, desktopNotifications: e.target.checked },
+                            })
+                          }}
+                          className="w-4 h-4 accent-amber-600 rounded"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                )}
+
+                {/* Save Settings Bar */}
+                <div className="flex items-center justify-end gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowSettingsView(false)}
+                    className="px-3.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 font-medium hover:bg-slate-100 dark:hover:bg-slate-800"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleSaveSettings}
+                    className="px-4 py-1.5 rounded-md bg-emerald-600 text-white font-semibold hover:bg-emerald-700 flex items-center gap-1.5 shadow-sm"
+                  >
+                    <Check className="w-4 h-4" />
+                    <span>Save Settings</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                {/* Environment Selector Bar */}
+                <div className="p-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedEnv('ALL')}
+                      className={`flex-1 flex items-center justify-center gap-2 py-1.5 px-3 rounded-md font-semibold text-xs transition-all ${
+                        selectedEnv === 'ALL'
+                          ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-white shadow-sm border border-slate-200 dark:border-slate-700'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <span>ALL ENVIRONMENTS</span>
+                      <span className="font-mono text-[10px] px-1.5 py-0.2 rounded-full bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300">
+                        {notifications.length}
+                      </span>
+                      {totalUnreadCount > 0 && (
+                        <span className="w-2 h-2 rounded-full bg-emerald-500" title={`${totalUnreadCount} unread`} />
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSelectedEnv('DEMO')}
+                      className={`flex-1 flex items-center justify-center gap-2 py-1.5 px-3 rounded-md font-semibold text-xs transition-all ${
+                        selectedEnv === 'DEMO'
+                          ? 'bg-blue-600 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400'
+                      }`}
+                    >
+                      <span>DEMO</span>
+                      <span
+                        className={`font-mono text-[10px] px-1.5 py-0.2 rounded-full ${
+                          selectedEnv === 'DEMO'
+                            ? 'bg-blue-700 text-blue-100'
+                            : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {demoNotifs.length}
+                      </span>
+                      {demoUnreadCount > 0 && (
+                        <span className="px-1.5 py-0.2 text-[9px] font-bold rounded-full bg-emerald-400 text-slate-900">
+                          {demoUnreadCount} new
+                        </span>
+                      )}
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setSelectedEnv('REAL')}
+                      className={`flex-1 flex items-center justify-center gap-2 py-1.5 px-3 rounded-md font-semibold text-xs transition-all ${
+                        selectedEnv === 'REAL'
+                          ? 'bg-amber-600 text-white shadow-sm'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-amber-600 dark:hover:text-amber-400'
+                      }`}
+                    >
+                      <Shield className="w-3.5 h-3.5" />
+                      <span>REAL</span>
+                      <span
+                        className={`font-mono text-[10px] px-1.5 py-0.2 rounded-full ${
+                          selectedEnv === 'REAL'
+                            ? 'bg-amber-700 text-amber-100'
+                            : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {realNotifs.length}
+                      </span>
+                      {realUnreadCount > 0 && (
+                        <span className="px-1.5 py-0.2 text-[9px] font-bold rounded-full bg-red-500 text-white">
+                          {realUnreadCount} new
+                        </span>
+                      )}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Filter & Search Bar */}
+                <div className="p-3 sm:p-4 border-b border-slate-200 dark:border-slate-800 space-y-3 bg-white dark:bg-[#111827]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
+                      {(['ALL', 'UNREAD', 'CAB', 'EXEC', 'ALERT'] as const).map((f) => (
+                        <button
+                          key={f}
+                          type="button"
+                          onClick={() => setNotifFilter(f)}
+                          className={`px-3 py-1 rounded-md font-medium transition-colors whitespace-nowrap ${
+                            notifFilter === f
+                              ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900'
+                              : 'bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                          }`}
+                        >
+                          {f === 'ALL' && `All (${envFilteredNotifications.length})`}
+                          {f === 'UNREAD' &&
+                            `Unread (${envFilteredNotifications.filter((n) => !n.read).length})`}
+                          {f === 'CAB' && 'CAB Signals'}
+                          {f === 'EXEC' && 'Executions'}
+                          {f === 'ALERT' && 'Alerts'}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onMarkAllNotificationsRead(selectedEnv)}
+                        disabled={envFilteredNotifications.filter((n) => !n.read).length === 0}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap"
+                      >
+                        <CheckCheck className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>Mark All Read</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onClearNotifications(selectedEnv)}
+                        disabled={envFilteredNotifications.length === 0}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md border border-slate-200 dark:border-slate-700 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 disabled:opacity-50 transition-colors whitespace-nowrap"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Clear</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={notifSearch}
+                      onChange={(e) => setNotifSearch(e.target.value)}
+                      placeholder={`Search ${selectedEnv === 'ALL' ? 'all' : selectedEnv} notifications by symbol, account, message, or ID...`}
+                      className="w-full pl-9 pr-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-white"
+                    />
+                  </div>
+                </div>
+
+                {/* Notification List */}
+                <div className="flex-1 overflow-y-auto p-4 space-y-3 max-h-[50vh]">
+                  {filteredNotifications.length === 0 ? (
+                    <div className="text-center py-12 text-slate-500 dark:text-slate-400 font-mono text-xs">
+                      No notifications match the selected environment and filters.
+                    </div>
+                  ) : (
+                    filteredNotifications.map((n) => {
+                      const isReal = n.environment === 'REAL';
+                      return (
+                        <div
+                          key={n.id}
+                          className={`p-3.5 rounded-lg border transition-colors flex items-start justify-between gap-3 ${
+                            n.read
+                              ? 'bg-white dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 opacity-80'
+                              : isReal
+                                ? 'bg-amber-50/50 dark:bg-amber-950/20 border-amber-300 dark:border-amber-800/70'
+                                : 'bg-blue-50/40 dark:bg-blue-950/20 border-blue-200 dark:border-blue-900/60'
+                          }`}
+                        >
+                          <div className="space-y-1.5 min-w-0 flex-1">
+                            {/* Top Badges Row */}
+                            <div className="flex flex-wrap items-center gap-2">
+                              {!n.read && (
+                                <span
+                                  className={`w-2 h-2 rounded-full shrink-0 ${
+                                    isReal ? 'bg-amber-500' : 'bg-blue-500'
+                                  }`}
+                                  title="Unread"
+                                />
+                              )}
+
+                              {/* Environment Label */}
+                              <span
+                                className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded flex items-center gap-1 ${
+                                  isReal
+                                    ? 'bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-300'
+                                    : 'bg-blue-500/20 border border-blue-500/40 text-blue-800 dark:text-blue-300'
+                                }`}
+                              >
+                                {isReal && <Shield className="w-3 h-3 text-amber-600" />}
+                                <span>{n.environment}</span>
+                              </span>
+
+                              {/* Masked Broker & Account ID */}
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                {n.brokerName || (isReal ? 'Exness Real (MT5)' : 'Exness Demo')} ·{' '}
+                                {n.maskedAccountId || (isReal ? 'EXN-REAL-••••9012' : 'EXN-DEMO-••••4821')}
+                              </span>
+
+                              {/* Delivery status */}
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                                <span>{n.deliveryStatus || 'DELIVERED'}</span>
+                              </span>
+
+                              {/* Event Type */}
+                              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                {n.eventType}
+                              </span>
+
+                              {/* Direction and Timeframe where present */}
+                              {n.direction && (
+                                <span
+                                  className={`font-mono text-[10px] font-bold px-1.5 py-0.5 rounded ${
+                                    n.direction === 'BUY' || n.direction === 'LONG' || n.direction === 'BULLISH'
+                                      ? 'bg-emerald-100 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300'
+                                      : 'bg-red-100 dark:bg-red-950/50 text-red-700 dark:text-red-300'
+                                  }`}
+                                >
+                                  {n.direction}
+                                </span>
+                              )}
+
+                              {n.timeframe && (
+                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                  {n.timeframe}
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Title & Message */}
+                            <div className="font-bold text-slate-900 dark:text-white">
+                              {n.title}
+                            </div>
+                            <p className="text-slate-700 dark:text-slate-300 leading-relaxed text-[11px]">
+                              {n.message}
+                            </p>
+
+                            {/* Metadata Badges */}
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[10px] font-mono">
+                              {n.cabId && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                  CAB: {n.cabId}
+                                </span>
+                              )}
+                              {(n.brokerOrderId || n.brokerPositionId || n.tradeId) && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                  Broker ID: {n.brokerOrderId || n.brokerPositionId || n.tradeId}
+                                </span>
+                              )}
+                              {n.metadata?.triggerLevel !== undefined && (
+                                <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                                  Trigger: {String(n.metadata.triggerLevel)}
+                                </span>
+                              )}
+                              {n.metadata?.score !== undefined && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300">
+                                  Score: {String(n.metadata.score)}/100
+                                </span>
+                              )}
+                              {n.metadata?.fillPrice !== undefined && (
+                                <span className="px-1.5 py-0.5 rounded bg-emerald-100 dark:bg-emerald-950/60 text-emerald-800 dark:text-emerald-300">
+                                  Fill: {String(n.metadata.fillPrice)}
+                                </span>
+                              )}
+                              {n.metadata?.stopLoss !== undefined && (
+                                <span className="px-1.5 py-0.5 rounded bg-red-100 dark:bg-red-950/60 text-red-800 dark:text-red-300">
+                                  SL: {String(n.metadata.stopLoss)}
+                                </span>
+                              )}
+                              {n.metadata?.takeProfit !== undefined && n.metadata.takeProfit !== null && (
+                                <span className="px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-950/60 text-blue-800 dark:text-blue-300">
+                                  TP: {String(n.metadata.takeProfit)}
+                                </span>
+                              )}
+                              {n.metadata?.riskPct !== undefined && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                                  Risk: {String(n.metadata.riskPct)}%
+                                </span>
+                              )}
+                            </div>
+
+                            {/* Timestamps */}
+                            <div className="flex flex-wrap items-center gap-3 pt-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                              <span>NY: {n.nyTimeString}</span>
+                              <span>·</span>
+                              <span>UTC: {n.utcTimeString}</span>
+                            </div>
+                          </div>
+
+                          {!n.read && (
+                            <button
+                              type="button"
+                              onClick={() => onMarkNotificationRead(n.id)}
+                              className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-mono text-[11px] whitespace-nowrap shrink-0"
+                            >
+                              Mark Read
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            )}
+
+            {/* Modal Footer */}
+            <div className="p-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 flex items-center justify-between text-[11px] text-slate-500 font-mono">
+              <span className="flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                <span>Strict Environment Segregation (DEMO / REAL)</span>
+              </span>
+              <span>2% Maximum Risk Ceiling Enforced</span>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

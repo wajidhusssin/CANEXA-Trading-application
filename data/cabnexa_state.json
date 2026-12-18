@@ -2,25 +2,28 @@
   "account": {
     "environment": "DEMO",
     "realModeEnabled": false,
-    "brokerName": "Exness (Demo Gateway)",
-    "platform": "MT5 Bridge (Pending Runtime Confirmation)",
+    "brokerName": "Exness Demo (EXNESS BRIDGE: DISCONNECTED)",
+    "platform": "DEMO · Chart Observation Only · EXNESS BRIDGE: DISCONNECTED",
     "maskedAccountId": "EXN-DEMO-••••4821",
     "currency": "USD",
     "balance": 25000,
     "equity": 25142.8,
     "freeMargin": 24318.4,
     "marginLevelPct": 3049.8,
-    "connected": true,
-    "gatewayStatus": "Healthy",
-    "lastSyncAt": "2026-12-18T11:56:27.761Z",
-    "dataFreshnessSec": 2
+    "connected": false,
+    "exnessBridgeConnected": false,
+    "exnessBridgeStatus": "DISCONNECTED",
+    "chartObservationActive": true,
+    "gatewayStatus": "Disconnected",
+    "lastSyncAt": "2026-12-18T14:19:54.631Z",
+    "dataFreshnessSec": 999
   },
   "autopilot": {
     "scanningEnabled": true,
-    "newEntriesEnabled": true,
+    "newEntriesEnabled": false,
     "positionManagementActive": true,
     "emergencyStopLocked": false,
-    "lastScanAt": "2026-12-18T12:05:41.983Z"
+    "lastScanAt": "2026-12-18T14:19:54.631Z"
   },
   "riskSettings": {
     "perTradeRiskPct": 0.5,
@@ -32,8 +35,14 @@
     "minMarginLevelPct": 500,
     "capitalProtectionMode": false,
     "capitalProtectionScaleFactor": 0.5,
-    "updatedAt": "2026-12-18T11:36:51.627Z",
+    "updatedAt": "2026-12-18T14:19:54.631Z",
     "version": 1
+  },
+  "feedThresholds": {
+    "freshMs": 1000,
+    "delayedMs": 3000,
+    "staleMs": 3000,
+    "disconnectMs": 12000
   },
   "capitalEvents": [
     {
@@ -63,11 +72,13 @@
       "tickSize": 0.01,
       "tickValueUsd": 1,
       "profitCurrency": "USD",
-      "volumeBasis": "Tick Volume (Exness Demo Feed)",
+      "volumeBasis": "PAXGUSDT — GOLD PROXY (Exchange Trade Volume · Non-Broker)",
       "typicalSpreadPoints": 18,
       "maxAllowedSpreadPoints": 35,
       "sessions": "Sun 23:00 – Fri 21:55 UTC (Daily 22:00–23:00 break)",
       "allowedTimeframes": [
+        "M1",
+        "M3",
         "M5",
         "M15",
         "M30",
@@ -80,6 +91,17 @@
         "marketDataAndVolumeIdentified": true,
         "strategyTimeframeConfigured": true,
         "historicalDataAvailable": true
+      },
+      "exnessValidation": {
+        "brokerSymbolChecked": false,
+        "bidAskChecked": false,
+        "contractSpecsChecked": false,
+        "tickSizeChecked": false,
+        "tickValueChecked": false,
+        "volumeStepChecked": false,
+        "environmentChecked": false,
+        "verified": false,
+        "note": "Unverified against live Exness MT5 bridge; proxy observation only."
       }
     },
     {
@@ -95,7 +117,7 @@
       "tickSize": 0.00001,
       "tickValueUsd": 1,
       "profitCurrency": "USD",
-      "volumeBasis": "Tick Volume (Exness Demo Feed)",
+      "volumeBasis": "EURUSDT — EUR PROXY (Exchange Trade Volume · Non-Broker)",
       "typicalSpreadPoints": 8,
       "maxAllowedSpreadPoints": 18,
       "sessions": "24/5 FX Session (London/NY priority)",
@@ -114,6 +136,17 @@
         "marketDataAndVolumeIdentified": true,
         "strategyTimeframeConfigured": true,
         "historicalDataAvailable": true
+      },
+      "exnessValidation": {
+        "brokerSymbolChecked": false,
+        "bidAskChecked": false,
+        "contractSpecsChecked": false,
+        "tickSizeChecked": false,
+        "tickValueChecked": false,
+        "volumeStepChecked": false,
+        "environmentChecked": false,
+        "verified": false,
+        "note": "Unverified against live Exness MT5 bridge; reference/proxy observation only."
       }
     },
     {
@@ -138,12 +171,23 @@
         "H1"
       ],
       "checklist": {
-        "brokerSymbolVerified": true,
+        "brokerSymbolVerified": false,
         "contractSpecsKnown": false,
         "sessionsAndSpreadsKnown": false,
         "marketDataAndVolumeIdentified": false,
         "strategyTimeframeConfigured": false,
         "historicalDataAvailable": false
+      },
+      "exnessValidation": {
+        "brokerSymbolChecked": false,
+        "bidAskChecked": false,
+        "contractSpecsChecked": false,
+        "tickSizeChecked": false,
+        "tickValueChecked": false,
+        "volumeStepChecked": false,
+        "environmentChecked": false,
+        "verified": false,
+        "note": "Underlying index and Exness broker symbol are unconfirmed."
       },
       "validationNote": "PRD Open Item: Underlying index is not confirmed (do not assume Nasdaq-100). Blocked from scanning and trading until owner resolves broker symbol."
     },
@@ -160,11 +204,13 @@
       "tickSize": 0.1,
       "tickValueUsd": 0.1,
       "profitCurrency": "USD",
-      "volumeBasis": "Tick Volume (Broker Crypto CFD)",
+      "volumeBasis": "BTCUSDT — CRYPTO PROXY (Exchange Trade Volume · Non-Broker)",
       "typicalSpreadPoints": 180,
       "maxAllowedSpreadPoints": 350,
       "sessions": "24/7 Continuous",
       "allowedTimeframes": [
+        "M1",
+        "M3",
         "M5",
         "M15",
         "M30",
@@ -177,6 +223,17 @@
         "marketDataAndVolumeIdentified": true,
         "strategyTimeframeConfigured": true,
         "historicalDataAvailable": true
+      },
+      "exnessValidation": {
+        "brokerSymbolChecked": false,
+        "bidAskChecked": false,
+        "contractSpecsChecked": false,
+        "tickSizeChecked": false,
+        "tickValueChecked": false,
+        "volumeStepChecked": false,
+        "environmentChecked": false,
+        "verified": false,
+        "note": "Unverified against live Exness MT5 bridge; proxy observation only."
       }
     },
     {
@@ -192,11 +249,13 @@
       "tickSize": 0.01,
       "tickValueUsd": 0.01,
       "profitCurrency": "USD",
-      "volumeBasis": "Tick Volume (Broker Crypto CFD)",
+      "volumeBasis": "ETHUSDT — CRYPTO PROXY (Exchange Trade Volume · Non-Broker)",
       "typicalSpreadPoints": 25,
       "maxAllowedSpreadPoints": 60,
       "sessions": "24/7 Continuous",
       "allowedTimeframes": [
+        "M1",
+        "M3",
         "M5",
         "M15",
         "M30",
@@ -209,6 +268,17 @@
         "marketDataAndVolumeIdentified": true,
         "strategyTimeframeConfigured": true,
         "historicalDataAvailable": true
+      },
+      "exnessValidation": {
+        "brokerSymbolChecked": false,
+        "bidAskChecked": false,
+        "contractSpecsChecked": false,
+        "tickSizeChecked": false,
+        "tickValueChecked": false,
+        "volumeStepChecked": false,
+        "environmentChecked": false,
+        "verified": false,
+        "note": "Unverified against live Exness MT5 bridge; proxy observation only."
       }
     }
   ],
@@ -312,7 +382,7 @@
       "currentPrice": 2641.2,
       "stopLoss": 2624.5,
       "takeProfit": 2655.4,
-      "openedAt": "2026-12-18T08:36:51.628Z",
+      "openedAt": "2026-12-18T11:19:54.632Z",
       "strategyVersion": "v1.0-demo-provisional",
       "openRiskUsd": 125.76,
       "openRiskPct": 0.5,
@@ -334,8 +404,8 @@
       "currentPrice": 1.0518,
       "stopLoss": 1.0457,
       "takeProfit": 1.0562,
-      "openedAt": "2026-12-17T09:36:51.628Z",
-      "closedAt": "2026-12-17T17:36:51.628Z",
+      "openedAt": "2026-12-17T12:19:54.632Z",
+      "closedAt": "2026-12-17T20:19:54.632Z",
       "strategyVersion": "v1.0-demo-provisional",
       "openRiskUsd": 124.5,
       "openRiskPct": 0.5,
@@ -348,648 +418,7 @@
       "exitReason": "Fixed Target Reached (Demo Verified)"
     }
   ],
-  "setups": [
-    {
-      "id": "CAB-XAUUSDm-M15-1797558300",
-      "environment": "DEMO",
-      "instrumentId": "inst-gold",
-      "symbol": "GOLD/USD",
-      "timeframe": "M15",
-      "direction": "LONG",
-      "strategyVersion": "v1.0-demo-provisional",
-      "ruleIds": [
-        "CAB-CTX-01",
-        "CAB-BAR-02",
-        "CAB-VOL-03",
-        "CAB-TRG-04",
-        "CAB-RSK-06"
-      ],
-      "detectedAt": "2026-12-18T01:45:00.000Z",
-      "cabTimestamp": 1797558300,
-      "cabHigh": 3696.37,
-      "cabLow": 3686.07,
-      "triggerLevel": 3696.37,
-      "proposedEntry": 3696.37,
-      "stopLoss": 3685.95,
-      "takeProfit": 3717.21,
-      "relativeVolumeRatio": 2.1,
-      "spreadRatio": 1.79,
-      "volumeBasis": "Exchange Trade Volume (PAXGUSDT Proxy)",
-      "score": {
-        "marketContext": 17,
-        "cabCandleAndBackground": 23,
-        "volumeConfirmation": 15,
-        "triggerAndPrice": 9,
-        "executionConditions": 9,
-        "riskCompliance": 10,
-        "total": 83
-      },
-      "gates": [
-        {
-          "gateId": "GATE-ENV-01",
-          "label": "Demo Environment & Broker Health",
-          "passed": true,
-          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
-        },
-        {
-          "gateId": "GATE-INST-02",
-          "label": "Instrument Spec & Symbol Validation",
-          "passed": true,
-          "detail": "XAUUSDm validated (Exchange Trade Volume (PAXGUSDT Proxy))"
-        },
-        {
-          "gateId": "GATE-DATA-03",
-          "label": "Market Data Freshness",
-          "passed": true,
-          "detail": "Status: LIVE · Source: Exchange Trade Volume (PAXGUSDT Proxy) · 60s Ticks: 118"
-        },
-        {
-          "gateId": "GATE-TRIG-04",
-          "label": "CAB Trigger Confirmation",
-          "passed": false,
-          "detail": "Invalidated: price closed below CAB Low (3685.95)"
-        },
-        {
-          "gateId": "GATE-RISK-05",
-          "label": "Mandatory SL & <= 2% Combined Open Risk",
-          "passed": true,
-          "detail": "Projected combined open risk: 0.967% (hard ceiling 2.0%)"
-        },
-        {
-          "gateId": "GATE-EXEC-06",
-          "label": "Spread & Autopilot Safety Lock",
-          "passed": true,
-          "detail": "Spread 18 pts <= max 35 pts"
-        }
-      ],
-      "disposition": "INVALIDATED",
-      "explanation": "Setup blocked/rejected (GATE-TRIG-04). Mandatory deterministic gate or invalidation rule failed; score (83/100) is overridden.",
-      "nextReassessment": "Archived in Trade Journal for rule calibration",
-      "calculatedLotSize": 0.11,
-      "riskAmountUsd": 117.37,
-      "riskPctOfEquity": 0.467
-    },
-    {
-      "id": "CAB-XAUUSDm-M15-1797584400",
-      "environment": "DEMO",
-      "instrumentId": "inst-gold",
-      "symbol": "GOLD/USD",
-      "timeframe": "M15",
-      "direction": "LONG",
-      "strategyVersion": "v1.0-demo-provisional",
-      "ruleIds": [
-        "CAB-CTX-01",
-        "CAB-BAR-02",
-        "CAB-VOL-03",
-        "CAB-TRG-04",
-        "CAB-RSK-06"
-      ],
-      "detectedAt": "2026-12-18T09:00:00.000Z",
-      "cabTimestamp": 1797584400,
-      "cabHigh": 3645.78,
-      "cabLow": 3633.33,
-      "triggerLevel": 3645.78,
-      "proposedEntry": 3645.78,
-      "stopLoss": 3633.21,
-      "takeProfit": 3670.92,
-      "relativeVolumeRatio": 3.53,
-      "spreadRatio": 2.61,
-      "volumeBasis": "Exchange Trade Volume (PAXGUSDT Proxy)",
-      "score": {
-        "marketContext": 17,
-        "cabCandleAndBackground": 23,
-        "volumeConfirmation": 18,
-        "triggerAndPrice": 9,
-        "executionConditions": 9,
-        "riskCompliance": 10,
-        "total": 86
-      },
-      "gates": [
-        {
-          "gateId": "GATE-ENV-01",
-          "label": "Demo Environment & Broker Health",
-          "passed": true,
-          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
-        },
-        {
-          "gateId": "GATE-INST-02",
-          "label": "Instrument Spec & Symbol Validation",
-          "passed": true,
-          "detail": "XAUUSDm validated (Exchange Trade Volume (PAXGUSDT Proxy))"
-        },
-        {
-          "gateId": "GATE-DATA-03",
-          "label": "Market Data Freshness",
-          "passed": true,
-          "detail": "Status: LIVE · Source: Exchange Trade Volume (PAXGUSDT Proxy) · 60s Ticks: 118"
-        },
-        {
-          "gateId": "GATE-TRIG-04",
-          "label": "CAB Trigger Confirmation",
-          "passed": false,
-          "detail": "Awaiting confirmation close above 3645.78"
-        },
-        {
-          "gateId": "GATE-RISK-05",
-          "label": "Mandatory SL & <= 2% Combined Open Risk",
-          "passed": true,
-          "detail": "Projected combined open risk: 0.959% (hard ceiling 2.0%)"
-        },
-        {
-          "gateId": "GATE-EXEC-06",
-          "label": "Spread & Autopilot Safety Lock",
-          "passed": true,
-          "detail": "Spread 18 pts <= max 35 pts"
-        }
-      ],
-      "disposition": "WATCHLIST",
-      "explanation": "CAB structure identified (3.53x rel. vol), placed on Watchlist awaiting verified trigger confirmation or score threshold (current 86/100).",
-      "nextReassessment": "Reassess on next M15 bar close above 3645.78",
-      "calculatedLotSize": 0.09,
-      "riskAmountUsd": 115.38,
-      "riskPctOfEquity": 0.459
-    },
-    {
-      "id": "CAB-EURUSDm-M15-1797580800",
-      "environment": "DEMO",
-      "instrumentId": "inst-eurusd",
-      "symbol": "EUR/USD",
-      "timeframe": "M15",
-      "direction": "LONG",
-      "strategyVersion": "v1.0-demo-provisional",
-      "ruleIds": [
-        "CAB-CTX-01",
-        "CAB-BAR-02",
-        "CAB-VOL-03",
-        "CAB-TRG-04",
-        "CAB-RSK-06"
-      ],
-      "detectedAt": "2026-12-18T08:00:00.000Z",
-      "cabTimestamp": 1797580800,
-      "cabHigh": 1.0735,
-      "cabLow": 1.0726,
-      "triggerLevel": 1.0735,
-      "proposedEntry": 1.0735,
-      "stopLoss": 1.07248,
-      "takeProfit": 1.07554,
-      "relativeVolumeRatio": 7.91,
-      "spreadRatio": 1.8,
-      "volumeBasis": "Exchange Trade Volume (EURUSDT Proxy)",
-      "score": {
-        "marketContext": 17,
-        "cabCandleAndBackground": 23,
-        "volumeConfirmation": 18,
-        "triggerAndPrice": 9,
-        "executionConditions": 9,
-        "riskCompliance": 10,
-        "total": 86
-      },
-      "gates": [
-        {
-          "gateId": "GATE-ENV-01",
-          "label": "Demo Environment & Broker Health",
-          "passed": true,
-          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
-        },
-        {
-          "gateId": "GATE-INST-02",
-          "label": "Instrument Spec & Symbol Validation",
-          "passed": true,
-          "detail": "EURUSDm validated (Exchange Trade Volume (EURUSDT Proxy))"
-        },
-        {
-          "gateId": "GATE-DATA-03",
-          "label": "Market Data Freshness",
-          "passed": true,
-          "detail": "Status: LIVE · Source: Exchange Trade Volume (EURUSDT Proxy) · 60s Ticks: 56"
-        },
-        {
-          "gateId": "GATE-TRIG-04",
-          "label": "CAB Trigger Confirmation",
-          "passed": false,
-          "detail": "Invalidated: price closed below CAB Low (1.07248)"
-        },
-        {
-          "gateId": "GATE-RISK-05",
-          "label": "Mandatory SL & <= 2% Combined Open Risk",
-          "passed": true,
-          "detail": "Projected combined open risk: 0.998% (hard ceiling 2.0%)"
-        },
-        {
-          "gateId": "GATE-EXEC-06",
-          "label": "Spread & Autopilot Safety Lock",
-          "passed": true,
-          "detail": "Spread 8 pts <= max 18 pts"
-        }
-      ],
-      "disposition": "INVALIDATED",
-      "explanation": "Setup blocked/rejected (GATE-TRIG-04). Mandatory deterministic gate or invalidation rule failed; score (86/100) is overridden.",
-      "nextReassessment": "Archived in Trade Journal for rule calibration",
-      "calculatedLotSize": 1.07,
-      "riskAmountUsd": 125.19,
-      "riskPctOfEquity": 0.498
-    },
-    {
-      "id": "CAB-EURUSDm-M15-1797588000",
-      "environment": "DEMO",
-      "instrumentId": "inst-eurusd",
-      "symbol": "EUR/USD",
-      "timeframe": "M15",
-      "direction": "LONG",
-      "strategyVersion": "v1.0-demo-provisional",
-      "ruleIds": [
-        "CAB-CTX-01",
-        "CAB-BAR-02",
-        "CAB-VOL-03",
-        "CAB-TRG-04",
-        "CAB-RSK-06"
-      ],
-      "detectedAt": "2026-12-18T10:00:00.000Z",
-      "cabTimestamp": 1797588000,
-      "cabHigh": 1.0737,
-      "cabLow": 1.0725,
-      "triggerLevel": 1.0737,
-      "proposedEntry": 1.0737,
-      "stopLoss": 1.07238,
-      "takeProfit": 1.07634,
-      "relativeVolumeRatio": 2.82,
-      "spreadRatio": 1.85,
-      "volumeBasis": "Exchange Trade Volume (EURUSDT Proxy)",
-      "score": {
-        "marketContext": 17,
-        "cabCandleAndBackground": 23,
-        "volumeConfirmation": 18,
-        "triggerAndPrice": 9,
-        "executionConditions": 9,
-        "riskCompliance": 10,
-        "total": 86
-      },
-      "gates": [
-        {
-          "gateId": "GATE-ENV-01",
-          "label": "Demo Environment & Broker Health",
-          "passed": true,
-          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
-        },
-        {
-          "gateId": "GATE-INST-02",
-          "label": "Instrument Spec & Symbol Validation",
-          "passed": true,
-          "detail": "EURUSDm validated (Exchange Trade Volume (EURUSDT Proxy))"
-        },
-        {
-          "gateId": "GATE-DATA-03",
-          "label": "Market Data Freshness",
-          "passed": true,
-          "detail": "Status: LIVE · Source: Exchange Trade Volume (EURUSDT Proxy) · 60s Ticks: 56"
-        },
-        {
-          "gateId": "GATE-TRIG-04",
-          "label": "CAB Trigger Confirmation",
-          "passed": false,
-          "detail": "Awaiting confirmation close above 1.0737"
-        },
-        {
-          "gateId": "GATE-RISK-05",
-          "label": "Mandatory SL & <= 2% Combined Open Risk",
-          "passed": true,
-          "detail": "Projected combined open risk: 0.997% (hard ceiling 2.0%)"
-        },
-        {
-          "gateId": "GATE-EXEC-06",
-          "label": "Spread & Autopilot Safety Lock",
-          "passed": true,
-          "detail": "Spread 8 pts <= max 18 pts"
-        }
-      ],
-      "disposition": "WATCHLIST",
-      "explanation": "CAB structure identified (2.82x rel. vol), placed on Watchlist awaiting verified trigger confirmation or score threshold (current 86/100).",
-      "nextReassessment": "Reassess on next M15 bar close above 1.0737",
-      "calculatedLotSize": 0.85,
-      "riskAmountUsd": 124.95,
-      "riskPctOfEquity": 0.497
-    },
-    {
-      "id": "CAB-BTCUSDm-M15-1797519600",
-      "environment": "DEMO",
-      "instrumentId": "inst-btc",
-      "symbol": "BitcoinUSD",
-      "timeframe": "M15",
-      "direction": "LONG",
-      "strategyVersion": "v1.0-demo-provisional",
-      "ruleIds": [
-        "CAB-CTX-01",
-        "CAB-BAR-02",
-        "CAB-VOL-03",
-        "CAB-TRG-04",
-        "CAB-RSK-06"
-      ],
-      "detectedAt": "2026-12-17T15:00:00.000Z",
-      "cabTimestamp": 1797519600,
-      "cabHigh": 46302.64,
-      "cabLow": 45583.38,
-      "triggerLevel": 46302.64,
-      "proposedEntry": 46302.64,
-      "stopLoss": 45582.18,
-      "takeProfit": 47743.56,
-      "relativeVolumeRatio": 1.86,
-      "spreadRatio": 3.06,
-      "volumeBasis": "Exchange Trade Volume (BTCUSDT)",
-      "score": {
-        "marketContext": 17,
-        "cabCandleAndBackground": 23,
-        "volumeConfirmation": 15,
-        "triggerAndPrice": 9,
-        "executionConditions": 9,
-        "riskCompliance": 10,
-        "total": 83
-      },
-      "gates": [
-        {
-          "gateId": "GATE-ENV-01",
-          "label": "Demo Environment & Broker Health",
-          "passed": true,
-          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
-        },
-        {
-          "gateId": "GATE-INST-02",
-          "label": "Instrument Spec & Symbol Validation",
-          "passed": true,
-          "detail": "BTCUSDm validated (Exchange Trade Volume (BTCUSDT))"
-        },
-        {
-          "gateId": "GATE-DATA-03",
-          "label": "Market Data Freshness",
-          "passed": true,
-          "detail": "Status: LIVE · Source: Exchange Trade Volume (BTCUSDT) · 60s Ticks: 10912"
-        },
-        {
-          "gateId": "GATE-TRIG-04",
-          "label": "CAB Trigger Confirmation",
-          "passed": false,
-          "detail": "Invalidated: price closed below CAB Low (45582.18)"
-        },
-        {
-          "gateId": "GATE-RISK-05",
-          "label": "Mandatory SL & <= 2% Combined Open Risk",
-          "passed": true,
-          "detail": "Projected combined open risk: 0.974% (hard ceiling 2.0%)"
-        },
-        {
-          "gateId": "GATE-EXEC-06",
-          "label": "Spread & Autopilot Safety Lock",
-          "passed": true,
-          "detail": "Spread 180 pts <= max 350 pts"
-        }
-      ],
-      "disposition": "INVALIDATED",
-      "explanation": "Setup blocked/rejected (GATE-TRIG-04). Mandatory deterministic gate or invalidation rule failed; score (83/100) is overridden.",
-      "nextReassessment": "Archived in Trade Journal for rule calibration",
-      "calculatedLotSize": 0.16,
-      "riskAmountUsd": 119.28,
-      "riskPctOfEquity": 0.474
-    },
-    {
-      "id": "CAB-BTCUSDm-M15-1797550200",
-      "environment": "DEMO",
-      "instrumentId": "inst-btc",
-      "symbol": "BitcoinUSD",
-      "timeframe": "M15",
-      "direction": "LONG",
-      "strategyVersion": "v1.0-demo-provisional",
-      "ruleIds": [
-        "CAB-CTX-01",
-        "CAB-BAR-02",
-        "CAB-VOL-03",
-        "CAB-TRG-04",
-        "CAB-RSK-06"
-      ],
-      "detectedAt": "2026-12-17T23:30:00.000Z",
-      "cabTimestamp": 1797550200,
-      "cabHigh": 45244.37,
-      "cabLow": 44526.84,
-      "triggerLevel": 45244.37,
-      "proposedEntry": 45244.37,
-      "stopLoss": 44525.64,
-      "takeProfit": 46681.83,
-      "relativeVolumeRatio": 4.46,
-      "spreadRatio": 3.61,
-      "volumeBasis": "Exchange Trade Volume (BTCUSDT)",
-      "score": {
-        "marketContext": 17,
-        "cabCandleAndBackground": 23,
-        "volumeConfirmation": 18,
-        "triggerAndPrice": 14,
-        "executionConditions": 9,
-        "riskCompliance": 10,
-        "total": 91
-      },
-      "gates": [
-        {
-          "gateId": "GATE-ENV-01",
-          "label": "Demo Environment & Broker Health",
-          "passed": true,
-          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
-        },
-        {
-          "gateId": "GATE-INST-02",
-          "label": "Instrument Spec & Symbol Validation",
-          "passed": true,
-          "detail": "BTCUSDm validated (Exchange Trade Volume (BTCUSDT))"
-        },
-        {
-          "gateId": "GATE-DATA-03",
-          "label": "Market Data Freshness",
-          "passed": true,
-          "detail": "Status: LIVE · Source: Exchange Trade Volume (BTCUSDT) · 60s Ticks: 10912"
-        },
-        {
-          "gateId": "GATE-TRIG-04",
-          "label": "CAB Trigger Confirmation",
-          "passed": true,
-          "detail": "Confirmed close above CAB High (45244.37)"
-        },
-        {
-          "gateId": "GATE-RISK-05",
-          "label": "Mandatory SL & <= 2% Combined Open Risk",
-          "passed": true,
-          "detail": "Projected combined open risk: 0.973% (hard ceiling 2.0%)"
-        },
-        {
-          "gateId": "GATE-EXEC-06",
-          "label": "Spread & Autopilot Safety Lock",
-          "passed": true,
-          "detail": "Spread 180 pts <= max 350 pts"
-        }
-      ],
-      "disposition": "APPROVED",
-      "explanation": "Climactic selling bar detected at 23:30 UTC with 4.46x relative volume and 3.61x spread. Trigger confirmed above 45244.37. All 6 mandatory gates passed.",
-      "nextReassessment": "Archived in Trade Journal for rule calibration",
-      "calculatedLotSize": 0.16,
-      "riskAmountUsd": 118.99,
-      "riskPctOfEquity": 0.473
-    },
-    {
-      "id": "CAB-ETHUSDm-M15-1797560100",
-      "environment": "DEMO",
-      "instrumentId": "inst-eth",
-      "symbol": "EthereumUSD",
-      "timeframe": "M15",
-      "direction": "LONG",
-      "strategyVersion": "v1.0-demo-provisional",
-      "ruleIds": [
-        "CAB-CTX-01",
-        "CAB-BAR-02",
-        "CAB-VOL-03",
-        "CAB-TRG-04",
-        "CAB-RSK-06"
-      ],
-      "detectedAt": "2026-12-18T02:15:00.000Z",
-      "cabTimestamp": 1797560100,
-      "cabHigh": 1445.86,
-      "cabLow": 1424.68,
-      "triggerLevel": 1445.86,
-      "proposedEntry": 1445.86,
-      "stopLoss": 1424.56,
-      "takeProfit": 1488.46,
-      "relativeVolumeRatio": 3.24,
-      "spreadRatio": 2.32,
-      "volumeBasis": "Exchange Trade Volume (ETHUSDT)",
-      "score": {
-        "marketContext": 17,
-        "cabCandleAndBackground": 23,
-        "volumeConfirmation": 18,
-        "triggerAndPrice": 9,
-        "executionConditions": 9,
-        "riskCompliance": 10,
-        "total": 86
-      },
-      "gates": [
-        {
-          "gateId": "GATE-ENV-01",
-          "label": "Demo Environment & Broker Health",
-          "passed": true,
-          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
-        },
-        {
-          "gateId": "GATE-INST-02",
-          "label": "Instrument Spec & Symbol Validation",
-          "passed": true,
-          "detail": "ETHUSDm validated (Exchange Trade Volume (ETHUSDT))"
-        },
-        {
-          "gateId": "GATE-DATA-03",
-          "label": "Market Data Freshness",
-          "passed": true,
-          "detail": "Status: LIVE · Source: Exchange Trade Volume (ETHUSDT) · 60s Ticks: 6727"
-        },
-        {
-          "gateId": "GATE-TRIG-04",
-          "label": "CAB Trigger Confirmation",
-          "passed": false,
-          "detail": "Awaiting confirmation close above 1445.86"
-        },
-        {
-          "gateId": "GATE-RISK-05",
-          "label": "Mandatory SL & <= 2% Combined Open Risk",
-          "passed": true,
-          "detail": "Projected combined open risk: 1% (hard ceiling 2.0%)"
-        },
-        {
-          "gateId": "GATE-EXEC-06",
-          "label": "Spread & Autopilot Safety Lock",
-          "passed": true,
-          "detail": "Spread 25 pts <= max 60 pts"
-        }
-      ],
-      "disposition": "WATCHLIST",
-      "explanation": "CAB structure identified (3.24x rel. vol), placed on Watchlist awaiting verified trigger confirmation or score threshold (current 86/100).",
-      "nextReassessment": "Reassess on next M15 bar close above 1445.86",
-      "calculatedLotSize": 4.4,
-      "riskAmountUsd": 125.62,
-      "riskPctOfEquity": 0.5
-    },
-    {
-      "id": "CAB-ETHUSDm-M15-1797561000",
-      "environment": "DEMO",
-      "instrumentId": "inst-eth",
-      "symbol": "EthereumUSD",
-      "timeframe": "M15",
-      "direction": "LONG",
-      "strategyVersion": "v1.0-demo-provisional",
-      "ruleIds": [
-        "CAB-CTX-01",
-        "CAB-BAR-02",
-        "CAB-VOL-03",
-        "CAB-TRG-04",
-        "CAB-RSK-06"
-      ],
-      "detectedAt": "2026-12-18T02:30:00.000Z",
-      "cabTimestamp": 1797561000,
-      "cabHigh": 1431.9,
-      "cabLow": 1415.08,
-      "triggerLevel": 1431.9,
-      "proposedEntry": 1431.9,
-      "stopLoss": 1414.96,
-      "takeProfit": 1465.78,
-      "relativeVolumeRatio": 1.92,
-      "spreadRatio": 1.69,
-      "volumeBasis": "Exchange Trade Volume (ETHUSDT)",
-      "score": {
-        "marketContext": 17,
-        "cabCandleAndBackground": 19,
-        "volumeConfirmation": 15,
-        "triggerAndPrice": 9,
-        "executionConditions": 9,
-        "riskCompliance": 10,
-        "total": 79
-      },
-      "gates": [
-        {
-          "gateId": "GATE-ENV-01",
-          "label": "Demo Environment & Broker Health",
-          "passed": true,
-          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
-        },
-        {
-          "gateId": "GATE-INST-02",
-          "label": "Instrument Spec & Symbol Validation",
-          "passed": true,
-          "detail": "ETHUSDm validated (Exchange Trade Volume (ETHUSDT))"
-        },
-        {
-          "gateId": "GATE-DATA-03",
-          "label": "Market Data Freshness",
-          "passed": true,
-          "detail": "Status: LIVE · Source: Exchange Trade Volume (ETHUSDT) · 60s Ticks: 6727"
-        },
-        {
-          "gateId": "GATE-TRIG-04",
-          "label": "CAB Trigger Confirmation",
-          "passed": false,
-          "detail": "Awaiting confirmation close above 1431.9"
-        },
-        {
-          "gateId": "GATE-RISK-05",
-          "label": "Mandatory SL & <= 2% Combined Open Risk",
-          "passed": true,
-          "detail": "Projected combined open risk: 0.999% (hard ceiling 2.0%)"
-        },
-        {
-          "gateId": "GATE-EXEC-06",
-          "label": "Spread & Autopilot Safety Lock",
-          "passed": true,
-          "detail": "Spread 25 pts <= max 60 pts"
-        }
-      ],
-      "disposition": "WATCHLIST",
-      "explanation": "CAB structure identified (1.92x rel. vol), placed on Watchlist awaiting verified trigger confirmation or score threshold (current 79/100).",
-      "nextReassessment": "Reassess on next M15 bar close above 1431.9",
-      "calculatedLotSize": 5.19,
-      "riskAmountUsd": 125.55,
-      "riskPctOfEquity": 0.499
-    }
-  ],
+  "setups": [],
   "journal": [
     {
       "id": "JRN-1041",
@@ -1007,7 +436,7 @@
         "CAB-RSK-06"
       ],
       "decision": "EXECUTED_DEMO",
-      "timestamp": "2026-12-18T08:36:51.628Z",
+      "timestamp": "2026-12-18T11:19:54.632Z",
       "proposedEntry": 2634.7,
       "actualFill": 2634.8,
       "stopLoss": 2624.5,
@@ -1032,7 +461,7 @@
         "CAB-CTX-01"
       ],
       "decision": "REJECTED",
-      "timestamp": "2026-12-18T06:36:51.628Z",
+      "timestamp": "2026-12-18T09:19:54.632Z",
       "proposedEntry": 21150,
       "stopLoss": 21080,
       "lotSize": 0,
@@ -1061,7 +490,7 @@
         "CAB-RSK-06"
       ],
       "decision": "CLOSED",
-      "timestamp": "2026-12-17T09:36:51.628Z",
+      "timestamp": "2026-12-17T12:19:54.632Z",
       "proposedEntry": 1.0492,
       "actualFill": 1.0492,
       "stopLoss": 1.0457,
@@ -1084,7 +513,7 @@
       "environment": "DEMO",
       "instrumentId": "inst-gold",
       "symbol": "GOLD/USD",
-      "createdAt": "2026-12-18T09:36:51.628Z",
+      "createdAt": "2026-12-18T12:19:54.632Z",
       "sessionWindow": "London / NY Overlap",
       "bias": "Bullish",
       "evidence": "H1 structure held higher low above 2624.50 following a 2.4x relative tick-volume selling climax candle on M15.",
@@ -1151,98 +580,8 @@
   ],
   "auditLogs": [
     {
-      "id": "AUD-1797595554383-750",
-      "timestamp": "2026-12-18T12:05:54.383Z",
-      "actor": "Owner",
-      "environment": "DEMO",
-      "category": "AUTOPILOT",
-      "action": "NEW_ENTRIES_ENABLED",
-      "detail": "Demo new-entry permission set to true."
-    },
-    {
-      "id": "AUD-1797595541983-891",
-      "timestamp": "2026-12-18T12:05:41.983Z",
-      "actor": "Owner",
-      "environment": "DEMO",
-      "category": "EXECUTION",
-      "action": "CAB_SCAN_EXECUTED",
-      "detail": "Scanned 5 watchlist instruments on M15; detected 8 evaluated setups."
-    },
-    {
-      "id": "AUD-1797594987761-668",
-      "timestamp": "2026-12-18T11:56:27.761Z",
-      "actor": "Owner",
-      "environment": "DEMO",
-      "category": "SYSTEM",
-      "action": "BROKER_RECONCILED",
-      "detail": "Demo broker gateway connected and open positions reconciled."
-    },
-    {
-      "id": "AUD-1797594987456-274",
-      "timestamp": "2026-12-18T11:56:27.456Z",
-      "actor": "Owner",
-      "environment": "DEMO",
-      "category": "SYSTEM",
-      "action": "BROKER_DISCONNECTED",
-      "detail": "Demo broker gateway disconnected; new entries automatically blocked."
-    },
-    {
-      "id": "AUD-1797594950412-947",
-      "timestamp": "2026-12-18T11:55:50.412Z",
-      "actor": "Owner",
-      "environment": "DEMO",
-      "category": "SYSTEM",
-      "action": "BROKER_RECONCILED",
-      "detail": "Demo broker gateway connected and open positions reconciled."
-    },
-    {
-      "id": "AUD-1797594950108-589",
-      "timestamp": "2026-12-18T11:55:50.108Z",
-      "actor": "Owner",
-      "environment": "DEMO",
-      "category": "SYSTEM",
-      "action": "BROKER_DISCONNECTED",
-      "detail": "Demo broker gateway disconnected; new entries automatically blocked."
-    },
-    {
-      "id": "AUD-1797594795538-788",
-      "timestamp": "2026-12-18T11:53:15.538Z",
-      "actor": "Owner",
-      "environment": "DEMO",
-      "category": "EXECUTION",
-      "action": "CAB_SCAN_EXECUTED",
-      "detail": "Scanned 5 watchlist instruments on M15; detected 0 evaluated setups."
-    },
-    {
-      "id": "AUD-1797594650764-550",
-      "timestamp": "2026-12-18T11:50:50.764Z",
-      "actor": "Owner",
-      "environment": "DEMO",
-      "category": "INSTRUMENT",
-      "action": "INSTRUMENT_UPDATED",
-      "detail": "TECUSD (UNCONFIRMED) -> status: Pending Validation, validated: false."
-    },
-    {
-      "id": "AUD-1797594129164-590",
-      "timestamp": "2026-12-18T11:42:09.164Z",
-      "actor": "Owner",
-      "environment": "DEMO",
-      "category": "EXECUTION",
-      "action": "CAB_SCAN_EXECUTED",
-      "detail": "Scanned 5 watchlist instruments on M15; detected 10 evaluated setups."
-    },
-    {
-      "id": "AUD-1797594109525-949",
-      "timestamp": "2026-12-18T11:41:49.525Z",
-      "actor": "Owner",
-      "environment": "DEMO",
-      "category": "AUTOPILOT",
-      "action": "NEW_ENTRIES_ENABLED",
-      "detail": "Demo new-entry permission set to true."
-    },
-    {
       "id": "AUD-001",
-      "timestamp": "2026-12-18T11:36:51.627Z",
+      "timestamp": "2026-12-18T14:19:54.631Z",
       "actor": "System / Owner",
       "environment": "DEMO",
       "category": "SYSTEM",
@@ -1251,7 +590,7 @@
     },
     {
       "id": "AUD-002",
-      "timestamp": "2026-12-18T11:36:51.627Z",
+      "timestamp": "2026-12-18T14:19:54.631Z",
       "actor": "Risk Engine",
       "environment": "DEMO",
       "category": "RISK",
@@ -1366,7 +705,56 @@
       "status": "Planned"
     }
   ],
-  "drawings": {
-    "inst-eurusd::M3": []
-  }
+  "drawings": {},
+  "notificationSettings": {
+    "demo": {
+      "enabled": true,
+      "cabAlertSound": true,
+      "entryExecutionSound": true,
+      "desktopNotifications": true,
+      "eventFilter": "ALL"
+    },
+    "real": {
+      "enabled": true,
+      "cabAlertSound": true,
+      "entryExecutionSound": true,
+      "desktopNotifications": true,
+      "eventFilter": "ALL"
+    },
+    "soundMuted": false
+  },
+  "notifications": [
+    {
+      "id": "NOTIF-1797603594632-145",
+      "eventId": "PERSIST-ENV-REAL",
+      "eventType": "CAB_GENERATED",
+      "title": "Persisted Real",
+      "message": "Testing disk save",
+      "environment": "REAL",
+      "brokerName": "Exness Real (MT5)",
+      "maskedAccountId": "EXN-REAL-••••9012",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "sourceTimestampMs": 1797603594632,
+      "createdAt": "2026-12-18T14:19:54.632Z",
+      "nyTimeString": "2026-12-18 09:19:54 EST (UTC-5)",
+      "utcTimeString": "2026-12-18T14:19:54.632Z"
+    },
+    {
+      "id": "NOTIF-1797603594632-614",
+      "eventId": "PERSIST-ENV-DEMO",
+      "eventType": "CAB_GENERATED",
+      "title": "Persisted Demo",
+      "message": "Testing disk save",
+      "environment": "DEMO",
+      "brokerName": "Exness Demo",
+      "maskedAccountId": "EXN-DEMO-••••4821",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "sourceTimestampMs": 1797603594632,
+      "createdAt": "2026-12-18T14:19:54.632Z",
+      "nyTimeString": "2026-12-18 09:19:54 EST (UTC-5)",
+      "utcTimeString": "2026-12-18T14:19:54.632Z"
+    }
+  ]
 }

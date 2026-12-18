@@ -3,7 +3,6 @@ import type {
   AutopilotState,
   CabAnnotation,
   CabSetupDecision,
-  CandleBar,
   DemoPosition,
   InstrumentSpec,
   MandatoryGateResult,
@@ -42,6 +41,27 @@ export function isInstrumentValidated(inst: InstrumentSpec): boolean {
   );
 }
 
+export function isExnessSpecVerified(
+  inst: InstrumentSpec,
+  exnessBridgeConnected: boolean,
+  isProxyData: boolean
+): boolean {
+  if (!exnessBridgeConnected || isProxyData) return false;
+  if (inst.exnessValidation) {
+    return (
+      inst.exnessValidation.brokerSymbolChecked &&
+      inst.exnessValidation.bidAskChecked &&
+      inst.exnessValidation.contractSpecsChecked &&
+      inst.exnessValidation.tickSizeChecked &&
+      inst.exnessValidation.tickValueChecked &&
+      inst.exnessValidation.volumeStepChecked &&
+      inst.exnessValidation.environmentChecked &&
+      inst.exnessValidation.verified
+    );
+  }
+  return isInstrumentValidated(inst);
+}
+
 export function calculatePositionRisk(params: {
   accountEquity: number;
   instrument: InstrumentSpec;
@@ -50,6 +70,8 @@ export function calculatePositionRisk(params: {
   desiredRiskPct: number;
   existingOpenPositions: DemoPosition[];
   combinedOpenRiskMaxPct: number;
+  allowExnessExecutionSizing?: boolean;
+  isProxyFeed?: boolean;
 }): {
   lotSize: number;
   riskUsd: number;
@@ -60,6 +82,7 @@ export function calculatePositionRisk(params: {
   exceedsCombinedCeiling: boolean;
   stopDistancePoints: number;
   estimatedCostUsd: number;
+  sizingBlockedReason?: string;
 } {
   const {
     accountEquity,
@@ -69,6 +92,8 @@ export function calculatePositionRisk(params: {
     desiredRiskPct,
     existingOpenPositions,
     combinedOpenRiskMaxPct,
+    allowExnessExecutionSizing = true,
+    isProxyFeed = false,
   } = params;
 
   const safeCeiling = Math.min(combinedOpenRiskMaxPct, 2.0);
@@ -76,6 +101,26 @@ export function calculatePositionRisk(params: {
   const existingOpenRiskUsd = openPositions.reduce((sum, p) => sum + p.openRiskUsd, 0);
   const existingOpenRiskPct =
     accountEquity > 0 ? roundTo((existingOpenRiskUsd / accountEquity) * 100, 3) : 0;
+
+  if (isProxyFeed || !allowExnessExecutionSizing) {
+    return {
+      lotSize: 0,
+      riskUsd: 0,
+      riskPctOfEquity: 0,
+      existingOpenRiskUsd: roundTo(existingOpenRiskUsd, 2),
+      existingOpenRiskPct,
+      projectedCombinedRiskPct: existingOpenRiskPct,
+      exceedsCombinedCeiling: existingOpenRiskPct > safeCeiling,
+      stopDistancePoints:
+        instrument.tickSize > 0
+          ? Math.round(Math.abs(entryPrice - stopLoss) / instrument.tickSize)
+          : 0,
+      estimatedCostUsd: 0,
+      sizingBlockedReason: isProxyFeed
+        ? 'Blocked: Cannot calculate Exness order size from proxy quote.'
+        : 'Blocked: EXNESS BRIDGE DISCONNECTED or broker specifications unverified.',
+    };
+  }
 
   const stopDistancePrice = Math.abs(entryPrice - stopLoss);
   const stopDistancePoints =
@@ -85,13 +130,11 @@ export function calculatePositionRisk(params: {
   const riskPerLot =
     stopDistancePoints > 0 ? stopDistancePoints * instrument.tickValueUsd : 0;
 
-  // Include conservative spread + commission allowance per lot
   const spreadCostPerLot = instrument.typicalSpreadPoints * instrument.tickValueUsd;
-  const commissionPerLot = 7.0; // Conservative Exness Raw/Zero round-turn estimate
+  const commissionPerLot = 7.0;
   const totalRiskPerLot = riskPerLot + spreadCostPerLot + commissionPerLot;
 
   const rawLots = totalRiskPerLot > 0 ? targetRiskUsd / totalRiskPerLot : instrument.minLot;
-  // Quantize down to lotStep so we never exceed intended risk
   const steps = Math.floor(rawLots / instrument.lotStep);
   let lotSize = roundTo(
     Math.max(instrument.minLot, Math.min(instrument.maxLot, steps * instrument.lotStep)),
@@ -142,17 +185,22 @@ export function scanInstrumentForCabSetups(params: {
   const decisions: CabSetupDecision[] = [];
   const annotations: CabAnnotation[] = [];
 
-  // Inspect candidate CAB bars in recent history
+  // Only inspect COMPLETED historical bars as CAB climax candidates (never incomplete forming bar)
   const candidateIndices: number[] = [];
   for (let i = 25; i < bars.length - 1; i++) {
     const b = bars[i];
-    if ((b.relativeVolume ?? 1) >= 1.85 && (b.spreadRatio ?? 1) >= 1.45 && b.close < b.open) {
+    if (
+      b.completionStatus !== 'FORMING' &&
+      (b.relativeVolume ?? 1) >= 1.85 &&
+      (b.spreadRatio ?? 1) >= 1.45 &&
+      b.close < b.open
+    ) {
       candidateIndices.push(i);
     }
   }
 
-  // Evaluate the most recent 2 candidates
   const recentIndices = candidateIndices.slice(-2);
+  const decimals = PRICE_SEEDS[instrument.requestedLabel]?.decimals ?? 2;
 
   for (const idx of recentIndices) {
     const cabBar = bars[idx];
@@ -160,26 +208,29 @@ export function scanInstrumentForCabSetups(params: {
     const afterBar = bars[idx + 2];
     const latestBar = bars[bars.length - 1];
 
-    const triggerLevel = cabBar.high;
-    const stopLoss = roundTo(
-      cabBar.low - instrument.tickSize * 12,
-      PRICE_SEEDS[instrument.requestedLabel]?.decimals ?? 2
-    );
+    const triggerLevel = roundTo(cabBar.high, decimals);
+    const stopLoss = roundTo(cabBar.low - instrument.tickSize * 12, decimals);
     const proposedEntry = triggerLevel;
     const riskSpan = Math.abs(proposedEntry - stopLoss);
-    const takeProfit = roundTo(
-      proposedEntry + riskSpan * 2.0,
-      PRICE_SEEDS[instrument.requestedLabel]?.decimals ?? 2
-    );
+    const takeProfit = roundTo(proposedEntry + riskSpan * 2.0, decimals);
 
-    const triggerConfirmed =
-      (nextBar && nextBar.close > triggerLevel) || (afterBar && afterBar.close > triggerLevel);
+    const nextConfirmed =
+      Boolean(nextBar && nextBar.completionStatus !== 'FORMING' && nextBar.close > triggerLevel);
+    const afterConfirmed =
+      Boolean(afterBar && afterBar.completionStatus !== 'FORMING' && afterBar.close > triggerLevel);
+    const triggerConfirmed = nextConfirmed || afterConfirmed;
+    const triggerWindowExpired = Boolean(afterBar && afterBar.completionStatus !== 'FORMING' && !triggerConfirmed);
     const invalidated = latestBar.close < stopLoss;
+
+    const exnessConnected = Boolean(account.exnessBridgeConnected && telemetry.exnessBridgeConnected);
+    const isProxyData = telemetry.isProxyData || telemetry.providerType === 'PUBLIC_PROXY';
+    const exnessVerified = isExnessSpecVerified(instrument, exnessConnected, isProxyData);
 
     const effectiveRiskPct = riskSettings.capitalProtectionMode
       ? riskSettings.perTradeRiskPct * riskSettings.capitalProtectionScaleFactor
       : riskSettings.perTradeRiskPct;
 
+    // Never calculate an Exness order lot size from proxy quotes or unverified bridge specs
     const riskCalc = calculatePositionRisk({
       accountEquity: account.equity,
       instrument,
@@ -188,50 +239,74 @@ export function scanInstrumentForCabSetups(params: {
       desiredRiskPct: effectiveRiskPct,
       existingOpenPositions: openPositions,
       combinedOpenRiskMaxPct: riskSettings.combinedOpenRiskMaxPct,
+      allowExnessExecutionSizing: exnessConnected && exnessVerified,
+      isProxyFeed: isProxyData,
     });
 
     const spreadAcceptable = instrument.typicalSpreadPoints <= instrument.maxAllowedSpreadPoints;
     const activePositionsCount = openPositions.filter((p) => p.status === 'OPEN').length;
     const withinMaxPositions = activePositionsCount < riskSettings.maxSimultaneousPositions;
 
+    const dataFreshAndVerified =
+      !isStale &&
+      telemetry.feedStatus === 'FRESH' &&
+      telemetry.candleOrderingValid &&
+      !isProxyData;
+
     const gates: MandatoryGateResult[] = [
       {
         gateId: 'GATE-ENV-01',
-        label: 'Demo Environment & Broker Health',
-        passed: account.environment === 'DEMO' && account.connected && account.gatewayStatus === 'Healthy',
-        detail: account.connected
-          ? `Connected to ${account.brokerName} (${account.environment})`
-          : 'Broker gateway disconnected',
+        label: 'Demo Environment & Exness Bridge Health',
+        passed: account.environment === 'DEMO' && exnessConnected,
+        detail: exnessConnected
+          ? `EXNESS BRIDGE: CONNECTED (${account.brokerName}, ${account.environment})`
+          : 'EXNESS BRIDGE: DISCONNECTED — Execution blocked; chart observation via proxy/reference only.',
       },
       {
         gateId: 'GATE-INST-02',
-        label: 'Instrument Spec & Symbol Validation',
-        passed: validated && instrument.status === 'Active',
-        detail: validated
-          ? `${instrument.brokerSymbol} validated (${volumeSource})`
-          : instrument.validationNote || 'Instrument checklist incomplete',
+        label: 'Exness Symbol & Spec Verification (Non-Proxy)',
+        passed: validated && instrument.status === 'Active' && !isProxyData && exnessVerified,
+        detail: isProxyData
+          ? `PROXY DATA — NOT BROKER DATA (${telemetry.actualSource}): Proxy quotes cannot validate Exness ${instrument.brokerSymbol} or authorise orders.`
+          : !exnessVerified
+            ? `${instrument.brokerSymbol} not yet verified against active Exness MT5 bridge specs.`
+            : `${instrument.brokerSymbol} verified (${volumeSource})`,
       },
       {
         gateId: 'GATE-DATA-03',
-        label: 'Market Data Freshness',
-        passed: !isStale && telemetry.feedStatus === 'LIVE',
-        detail: `Status: ${telemetry.feedStatus} · Source: ${volumeSource} · 60s Ticks: ${telemetry.ticksLast60s}`,
+        label: 'Market Data Freshness & Integrity',
+        passed: dataFreshAndVerified,
+        detail: isProxyData
+          ? `Status: ${telemetry.feedStatus} (${telemetry.lastGenuineSourceEventAgeMs ?? telemetry.lastDataAgeMs ?? 'N/A'}ms) · ${telemetry.chartReferenceLabel} — Proxy data cannot authorise trades.`
+          : telemetry.feedStatus !== 'FRESH'
+            ? `Failed freshness gate: Feed is ${telemetry.feedStatus} (age ${telemetry.lastGenuineSourceEventAgeMs ?? telemetry.lastDataAgeMs ?? 'N/A'}ms > ${telemetry.freshThresholdMs}ms fresh threshold).`
+            : !telemetry.candleOrderingValid
+              ? 'Failed integrity check: Candle UTC ordering invalid.'
+              : `FRESH (${telemetry.lastGenuineSourceEventAgeMs ?? 0}ms <= ${telemetry.freshThresholdMs}ms) · ${telemetry.chartReferenceLabel}`,
       },
       {
         gateId: 'GATE-TRIG-04',
         label: 'CAB Trigger Confirmation',
-        passed: Boolean(triggerConfirmed) && !invalidated,
+        passed: triggerConfirmed && !invalidated,
         detail: invalidated
           ? `Invalidated: price closed below CAB Low (${stopLoss})`
           : triggerConfirmed
-            ? `Confirmed close above CAB High (${triggerLevel})`
-            : `Awaiting confirmation close above ${triggerLevel}`,
+            ? `Confirmed close above Buy Trigger (${triggerLevel})`
+            : triggerWindowExpired
+              ? `Failed: Trigger confirmation close above ${triggerLevel} did not occur within confirmation window.`
+              : `Unconfirmed: Awaiting completed close above Buy Trigger (${triggerLevel})`,
       },
       {
         gateId: 'GATE-RISK-05',
-        label: 'Mandatory SL & <= 2% Combined Open Risk',
-        passed: stopLoss > 0 && !riskCalc.exceedsCombinedCeiling && withinMaxPositions,
-        detail: `Projected combined open risk: ${riskCalc.projectedCombinedRiskPct}% (hard ceiling 2.0%)`,
+        label: 'Mandatory SL, Non-Proxy Sizing & <= 2% Open Risk',
+        passed:
+          stopLoss > 0 &&
+          !riskCalc.sizingBlockedReason &&
+          !riskCalc.exceedsCombinedCeiling &&
+          withinMaxPositions,
+        detail: riskCalc.sizingBlockedReason
+          ? riskCalc.sizingBlockedReason
+          : `Projected combined open risk: ${riskCalc.projectedCombinedRiskPct}% (hard ceiling 2.0%)`,
       },
       {
         gateId: 'GATE-EXEC-06',
@@ -245,7 +320,6 @@ export function scanInstrumentForCabSetups(params: {
 
     const allMandatoryPassed = gates.every((g) => g.passed);
 
-    // Quality scoring rubric (PRD §10)
     const score: QualityScoreBreakdown = {
       marketContext: idx > 30 ? 17 : 15,
       cabCandleAndBackground: (cabBar.spreadRatio ?? 1) >= 1.7 ? 23 : 19,
@@ -267,10 +341,13 @@ export function scanInstrumentForCabSetups(params: {
     if (invalidated) {
       disposition = 'INVALIDATED';
     } else if (!allMandatoryPassed) {
-      // Distinguish waiting for trigger vs hard failure
-      const onlyTriggerMissing =
-        gates.filter((g) => !g.passed).length === 1 && !gates.find((g) => g.gateId === 'GATE-TRIG-04')?.passed;
-      disposition = onlyTriggerMissing && score.total >= 70 ? 'WATCHLIST' : 'REJECTED';
+      // Only permit WATCHLIST if ALL safety/broker/data/risk/exec gates pass and ONLY un-expired trigger is awaited
+      const failedGates = gates.filter((g) => !g.passed);
+      const onlyWaitingTrigger =
+        failedGates.length === 1 &&
+        failedGates[0].gateId === 'GATE-TRIG-04' &&
+        !triggerWindowExpired;
+      disposition = onlyWaitingTrigger && score.total >= 70 ? 'WATCHLIST' : 'REJECTED';
     } else if (score.total >= 85) {
       disposition = 'APPROVED';
     } else if (score.total >= 70) {
@@ -284,10 +361,10 @@ export function scanInstrumentForCabSetups(params: {
 
     const explanation =
       disposition === 'APPROVED'
-        ? `Climactic selling bar detected at ${new Date(cabBar.time * 1000).toISOString().slice(11, 16)} UTC with ${cabBar.relativeVolume}x relative volume and ${cabBar.spreadRatio}x spread. Trigger confirmed above ${triggerLevel}. All 6 mandatory gates passed.`
+        ? `Climactic selling bar detected at ${new Date(cabBar.time * 1000).toISOString().slice(11, 16)} UTC with ${cabBar.relativeVolume}x normalized relative volume and ${cabBar.spreadRatio}x spread. Trigger confirmed above ${triggerLevel}. All 6 mandatory gates passed.`
         : disposition === 'WATCHLIST'
-          ? `CAB structure identified (${cabBar.relativeVolume}x rel. vol), placed on Watchlist awaiting verified trigger confirmation or score threshold (current ${score.total}/100).`
-          : `Setup blocked/rejected (${failedList.join(', ')}). Mandatory deterministic gate or invalidation rule failed; score (${score.total}/100) is overridden.`;
+          ? `CAB structure identified (${cabBar.relativeVolume}x normalized rel. vol), placed on Watchlist awaiting verified trigger confirmation (score ${score.total}/100).`
+          : `Setup REJECTED (${failedList.join(', ')}). Mandatory deterministic safety gate failed; score (${score.total}/100) cannot override mandatory gates.`;
 
     decisions.push({
       id: setupId,
@@ -300,9 +377,11 @@ export function scanInstrumentForCabSetups(params: {
       ruleIds: ['CAB-CTX-01', 'CAB-BAR-02', 'CAB-VOL-03', 'CAB-TRG-04', 'CAB-RSK-06'],
       detectedAt: new Date(cabBar.time * 1000).toISOString(),
       cabTimestamp: cabBar.time,
-      cabHigh: cabBar.high,
-      cabLow: cabBar.low,
+      cabHigh: roundTo(cabBar.high, decimals),
+      cabLow: roundTo(cabBar.low, decimals),
       triggerLevel,
+      sellTriggerLevel: null,
+      sellTriggerNote: 'Bearish CAB symmetry UNRESOLVED (CAB-BEAR-05)',
       proposedEntry,
       stopLoss,
       takeProfit,
@@ -315,11 +394,12 @@ export function scanInstrumentForCabSetups(params: {
       explanation,
       nextReassessment:
         disposition === 'WATCHLIST'
-          ? `Reassess on next ${timeframe} bar close above ${triggerLevel}`
+          ? `Reassess on next ${timeframe} completed bar close above ${triggerLevel}`
           : 'Archived in Trade Journal for rule calibration',
       calculatedLotSize: riskCalc.lotSize,
       riskAmountUsd: riskCalc.riskUsd,
       riskPctOfEquity: riskCalc.riskPctOfEquity,
+      sizingBlockedReason: riskCalc.sizingBlockedReason,
     });
 
     annotations.push({
@@ -331,13 +411,13 @@ export function scanInstrumentForCabSetups(params: {
       status: disposition,
       ruleVersion: 'v1.0-demo-provisional',
       cabTime: cabBar.time,
-      cabHigh: cabBar.high,
-      cabLow: cabBar.low,
+      cabHigh: roundTo(cabBar.high, decimals),
+      cabLow: roundTo(cabBar.low, decimals),
       triggerPrice: triggerLevel,
       proposedEntry,
       stopLoss,
       takeProfit,
-      definiteLevel: cabBar.low,
+      definiteLevel: roundTo(cabBar.low, decimals),
       invalidationReason: invalidated ? 'Close below CAB Low' : undefined,
     });
   }

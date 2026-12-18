@@ -7,6 +7,40 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { GoogleGenAI } from '@google/genai';
 import { addNotification, appendAudit, loadState, saveState } from './server/store.ts';
 import {
+  applyEmergencyStop,
+  enforceRealLockOnRestart,
+  ensureEnvironmentControls,
+  evaluateRealReadinessChecks,
+  lockRealEnvironment,
+  openRealEnvironment,
+  setRealTradingAuthorization,
+  toggleDemoEnvironment,
+} from './server/environmentControls.ts';
+import {
+  clearBrokerEnvironmentHeartbeat,
+  connectExnessMt5,
+  createOwnerSession,
+  CSRF_HEADER_NAME,
+  disconnectExnessMt5,
+  getBridgeRequirements,
+  getBrokerConnectionsResponse,
+  getBrokerEnvironmentLastTickMs,
+  getTrustedOrigins,
+  isBrokerEnvironmentConnected,
+  isOwnerAuthConfigured,
+  OWNER_SESSION_COOKIE,
+  recordBrokerEnvironmentHeartbeat,
+  recordBrokerEnvironmentTick,
+  resolveOwnerCookiePolicy,
+  resolveTrustProxySetting,
+  revokeOwnerSession,
+  validateActiveBridgeSession,
+  validateCsrfRequest,
+  validateMt5ConnectInput,
+  verifyBridgeBearerToken,
+  verifyOwnerAuth,
+} from './server/brokerConnections.ts';
+import {
   calculatePositionRisk,
   generateMarketSeriesAsync,
   isExnessSpecVerified,
@@ -14,6 +48,7 @@ import {
   scanInstrumentForCabSetups,
 } from './server/marketEngine.ts';
 import {
+  EXNESS_FUTURE_TIMESTAMP_TOLERANCE_MS,
   getDelayedThresholdMs,
   getFeedThresholds,
   getFreshThresholdMs,
@@ -25,7 +60,7 @@ import {
   TIMEFRAME_SECONDS,
 } from './server/marketFeed.ts';
 import { oandaClient } from './server/oandaClient.ts';
-import { formatNyDateTime, getNewYorkZoneInfo } from './src/utils/timezone.ts';
+import { formatNyDateTime, formatUtcHms, getNewYorkZoneInfo } from './src/utils/timezone.ts';
 import type {
   AppStateSnapshot,
   CabNotification,
@@ -188,18 +223,142 @@ function hydrateLiveStateSnapshot(state: AppStateSnapshot): AppStateSnapshot {
   return state;
 }
 
+function createSlidingWindowLimiter(maxRequests: number, windowMs: number) {
+  const buckets = new Map<string, number[]>();
+  return (key: string): boolean => {
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    const prev = buckets.get(key) ?? [];
+    const recent = prev.filter((t) => t > cutoff);
+    if (recent.length >= maxRequests) {
+      buckets.set(key, recent);
+      return false;
+    }
+    recent.push(now);
+    buckets.set(key, recent);
+    // Bound map growth
+    if (buckets.size > 500) {
+      for (const [k, v] of buckets.entries()) {
+        if (v.length === 0 || v[v.length - 1] <= cutoff) {
+          buckets.delete(k);
+        }
+      }
+    }
+    return true;
+  };
+}
+
 async function startServer() {
   const app = express();
+  const trustProxySetting = resolveTrustProxySetting();
+  app.set('trust proxy', trustProxySetting);
+  const trustedOrigins = getTrustedOrigins(PORT);
+  // Strict small JSON body limit for external MT5 bridge push endpoints (mounted before global 2mb parser)
+  const requireBridgeAuth: express.RequestHandler = (req, res, next) => {
+    const auth = verifyBridgeBearerToken(req.headers.authorization);
+    if (!auth.ok) {
+      return res.status(auth.status).json({ error: auth.error });
+    }
+    return next();
+  };
+  const bridgeJsonErrorHandler: express.ErrorRequestHandler = (err, _req, res, next) => {
+    if (!err) return next();
+    if (err.type === 'entity.too.large' || err.status === 413) {
+      return res.status(413).json({ error: 'Payload exceeds 16 KB limit.' });
+    }
+    if (err instanceof SyntaxError || err.status === 400) {
+      return res.status(400).json({ error: 'Malformed JSON request body.' });
+    }
+    return next(err);
+  };
+  app.use(
+    '/api/broker/ingest-tick',
+    requireBridgeAuth,
+    express.json({ limit: '16kb', strict: true }),
+    bridgeJsonErrorHandler
+  );
+  app.use(
+    '/api/broker/heartbeat',
+    requireBridgeAuth,
+    express.json({ limit: '16kb', strict: true }),
+    bridgeJsonErrorHandler
+  );
   app.use(express.json({ limit: '2mb' }));
+
+  const ingestRateLimiter = createSlidingWindowLimiter(600, 10_000);
+  const heartbeatRateLimiter = createSlidingWindowLimiter(12, 10_000);
+  const ownerLoginRateLimiter = createSlidingWindowLimiter(10, 60_000);
+  const ownerGlobalLoginRateLimiter = createSlidingWindowLimiter(25, 60_000);
+
+  const buildOwnerCookieHeader = (
+    req: express.Request,
+    value: string,
+    maxAgeSeconds: number,
+    matchedOrigin: string | null
+  ): string => {
+    // Strictly rely on Express `req.secure` (honors configured `trust proxy`; never manually parse X-Forwarded-Proto)
+    const policy = resolveOwnerCookiePolicy({
+      isSecure: Boolean(req.secure),
+      matchedOrigin,
+    });
+    const parts = [
+      `${OWNER_SESSION_COOKIE}=${encodeURIComponent(value)}`,
+      'HttpOnly',
+      'Path=/',
+      `Max-Age=${maxAgeSeconds}`,
+      `SameSite=${policy.sameSite}`,
+    ];
+    if (policy.secure) parts.push('Secure');
+    return parts.join('; ');
+  };
+
+  const requireOwnerAuth: express.RequestHandler = (req, res, next) => {
+    const auth = verifyOwnerAuth(req.headers.authorization, req.headers.cookie);
+    if (!auth.ok) {
+      return res.status(auth.status).json({ error: auth.error });
+    }
+    res.locals.ownerAuthMethod = auth.method;
+    return next();
+  };
+
+  const createCsrfGuard = (allowBearerBypass: boolean): express.RequestHandler => {
+    return (req, res, next) => {
+      if (allowBearerBypass && res.locals.ownerAuthMethod === 'BEARER') {
+        return next();
+      }
+      const check = validateCsrfRequest({
+        originHeader: req.headers.origin,
+        refererHeader: req.headers.referer,
+        csrfHeader: req.headers[CSRF_HEADER_NAME],
+        contentTypeHeader: req.headers['content-type'],
+        trustedOrigins,
+      });
+      if (!check.ok) {
+        return res.status(check.status).json({ error: check.error });
+      }
+      res.locals.matchedOrigin = check.matchedOrigin;
+      return next();
+    };
+  };
+
+  const requireStrictCsrf = createCsrfGuard(false);
+  const requireCookieCsrf = createCsrfGuard(true);
 
   // Start authoritative live market feed hub (chart observation stays active even when Exness bridge is disconnected)
   const bootState = loadState();
+  // Always lock REAL and revoke REAL trading authorization on restart
+  enforceRealLockOnRestart(bootState);
+  // In-memory Exness MT5 bridge sessions never survive restarts — never show stale CONNECTED state
+  bootState.account.connected = false;
+  bootState.account.exnessBridgeConnected = false;
+  bootState.account.exnessBridgeStatus = 'DISCONNECTED';
+  saveState(bootState);
   if (bootState.feedThresholds) {
     setFeedThresholds(bootState.feedThresholds);
   }
   marketFeedHub.start(
     bootState.instruments,
-    bootState.account.exnessBridgeConnected ?? false,
+    false,
     bootState.account.chartObservationActive ?? true
   );
   if (bootState.setups.length === 0) {
@@ -224,9 +383,199 @@ async function startServer() {
       gatewayStatus: state.account.gatewayStatus,
       upstreamConnected: marketFeedHub.isUpstreamConnected(),
       oandaStatus: oandaClient.getStatusSummary(),
+      environmentControls: ensureEnvironmentControls(state),
       serverTimeNy: formatNyDateTime(nowMs, { includeOffset: true }),
       nyZone: getNewYorkZoneInfo(nowMs),
       timestamp: new Date(nowMs).toISOString(),
+    });
+  });
+
+  // Helper to evaluate live REAL readiness using server-side market & broker state
+  const getLiveRealReadiness = (
+    state: AppStateSnapshot,
+    options: { ownerConfirmed?: boolean; ownerIdentity?: string } = {}
+  ) => {
+    const activeInsts = state.instruments.filter((i) => i.status === 'Active');
+    const primaryInst = activeInsts[0] ?? state.instruments[0];
+    const telemetry = primaryInst ? marketFeedHub.getTelemetry(primaryInst, 'M1') : null;
+    const hasRealCredentials = Boolean(
+      process.env.EXNESS_REAL_MT5_LOGIN && process.env.EXNESS_REAL_MT5_PASSWORD
+    );
+    const controls = ensureEnvironmentControls(state);
+    return evaluateRealReadinessChecks(state, {
+      ownerConfirmed: options.ownerConfirmed ?? false,
+      ownerIdentity: options.ownerIdentity || 'Owner (Private)',
+      realBrokerConnected: controls.realBrokerConnected,
+      realCredentialsConfigured: hasRealCredentials,
+      marketFeedHealthy: telemetry ? telemetry.feedStatus === 'FRESH' : false,
+      isProxyData: telemetry ? telemetry.isProxyData : true,
+      instrumentSpecsVerified: activeInsts.some((i) =>
+        isExnessSpecVerified(i, controls.realBrokerConnected, telemetry ? telemetry.isProxyData : true)
+      ),
+      strategyActive: state.strategyVersions.length > 0,
+    });
+  };
+
+  // Environment Open / Lock Controls API
+  app.get('/api/environment/status', (_req, res) => {
+    const state = hydrateLiveStateSnapshot(loadState());
+    const controls = ensureEnvironmentControls(state);
+    const nowMs = Date.now();
+    const readiness = getLiveRealReadiness(state, { ownerConfirmed: false });
+    res.json({
+      environmentControls: controls,
+      readiness,
+      emergencyStopLocked: state.autopilot.emergencyStopLocked,
+      configVersion: state.riskSettings.version,
+      serverTimeNy: formatNyDateTime(nowMs, { includeSeconds: true, includeOffset: true }),
+      serverTimeUtc: new Date(nowMs).toISOString(),
+    });
+  });
+
+  app.post('/api/environment/demo', (req, res) => {
+    const state = loadState();
+    const { status, reason, ownerIdentity } = req.body ?? {};
+    if (status !== 'OPEN' && status !== 'LOCKED') {
+      return res.status(400).json({ error: 'status must be OPEN or LOCKED.' });
+    }
+    const controls = toggleDemoEnvironment(
+      state,
+      status,
+      { reason: typeof reason === 'string' ? reason : undefined, ownerIdentity },
+      globalWsBroadcast as any
+    );
+    saveState(state);
+    res.json({
+      ok: true,
+      environmentControls: controls,
+      account: state.account,
+      auditLogs: state.auditLogs,
+      notifications: state.notifications,
+    });
+  });
+
+  app.post('/api/environment/real/readiness', (req, res) => {
+    const state = loadState();
+    const { ownerConfirmed, ownerIdentity } = req.body ?? {};
+    const readiness = getLiveRealReadiness(state, {
+      ownerConfirmed: Boolean(ownerConfirmed),
+      ownerIdentity: typeof ownerIdentity === 'string' ? ownerIdentity : undefined,
+    });
+    res.json({ readiness, environmentControls: ensureEnvironmentControls(state) });
+  });
+
+  app.post('/api/environment/real/open', (req, res) => {
+    const state = loadState();
+    const { ownerConfirmed, realMoneyAcknowledged, ownerIdentity } = req.body ?? {};
+    const activeInsts = state.instruments.filter((i) => i.status === 'Active');
+    const primaryInst = activeInsts[0] ?? state.instruments[0];
+    const telemetry = primaryInst ? marketFeedHub.getTelemetry(primaryInst, 'M1') : null;
+    const controls = ensureEnvironmentControls(state);
+    const hasRealCredentials = Boolean(
+      process.env.EXNESS_REAL_MT5_LOGIN && process.env.EXNESS_REAL_MT5_PASSWORD
+    );
+
+    const result = openRealEnvironment(
+      state,
+      {
+        ownerConfirmed: Boolean(ownerConfirmed),
+        realMoneyAcknowledged: Boolean(realMoneyAcknowledged),
+        ownerIdentity: typeof ownerIdentity === 'string' ? ownerIdentity : 'Owner (Private)',
+        realBrokerConnected: controls.realBrokerConnected,
+        realCredentialsConfigured: hasRealCredentials,
+        marketFeedHealthy: telemetry ? telemetry.feedStatus === 'FRESH' : false,
+        isProxyData: telemetry ? telemetry.isProxyData : true,
+        instrumentSpecsVerified: activeInsts.some((i) =>
+          isExnessSpecVerified(i, controls.realBrokerConnected, telemetry ? telemetry.isProxyData : true)
+        ),
+        strategyActive: state.strategyVersions.length > 0,
+      },
+      globalWsBroadcast as any
+    );
+    saveState(state);
+
+    if (!result.ok) {
+      return res.status(409).json({
+        ok: false,
+        error: result.error,
+        readiness: result.readiness,
+        environmentControls: ensureEnvironmentControls(state),
+        account: state.account,
+        auditLogs: state.auditLogs,
+        notifications: state.notifications,
+      });
+    }
+
+    res.json({
+      ok: true,
+      readiness: result.readiness,
+      environmentControls: ensureEnvironmentControls(state),
+      account: state.account,
+      auditLogs: state.auditLogs,
+      notifications: state.notifications,
+    });
+  });
+
+  app.post('/api/environment/real/lock', (req, res) => {
+    const state = loadState();
+    const { reason, ownerIdentity } = req.body ?? {};
+    const controls = lockRealEnvironment(
+      state,
+      {
+        reason: typeof reason === 'string' ? reason : 'Owner triggered LOCK REAL control.',
+        ownerIdentity: typeof ownerIdentity === 'string' ? ownerIdentity : 'Owner (Private)',
+      },
+      globalWsBroadcast as any
+    );
+    saveState(state);
+    res.json({
+      ok: true,
+      environmentControls: controls,
+      account: state.account,
+      auditLogs: state.auditLogs,
+      notifications: state.notifications,
+    });
+  });
+
+  app.post('/api/environment/real/authorize', (req, res) => {
+    const state = loadState();
+    const { authorized, ownerConfirmed, tradingAuthAcknowledged, ownerIdentity } = req.body ?? {};
+    if (typeof authorized !== 'boolean') {
+      return res.status(400).json({ error: 'authorized boolean is required.' });
+    }
+    const controls = ensureEnvironmentControls(state);
+    const hasRealCredentials = Boolean(
+      process.env.EXNESS_REAL_MT5_LOGIN && process.env.EXNESS_REAL_MT5_PASSWORD
+    );
+    const result = setRealTradingAuthorization(
+      state,
+      {
+        authorized,
+        ownerConfirmed: Boolean(ownerConfirmed),
+        tradingAuthAcknowledged: Boolean(tradingAuthAcknowledged),
+        ownerIdentity: typeof ownerIdentity === 'string' ? ownerIdentity : 'Owner (Private)',
+        realBrokerConnected: controls.realBrokerConnected,
+        realCredentialsConfigured: hasRealCredentials,
+      },
+      globalWsBroadcast as any
+    );
+    saveState(state);
+    if (!result.ok) {
+      return res.status(403).json({
+        ok: false,
+        error: result.error,
+        environmentControls: ensureEnvironmentControls(state),
+        account: state.account,
+        auditLogs: state.auditLogs,
+        notifications: state.notifications,
+      });
+    }
+    res.json({
+      ok: true,
+      environmentControls: ensureEnvironmentControls(state),
+      account: state.account,
+      auditLogs: state.auditLogs,
+      notifications: state.notifications,
     });
   });
 
@@ -458,9 +807,8 @@ async function startServer() {
       upstreamConnected: marketFeedHub.isUpstreamConnected(),
       oandaStatus: oandaClient.getStatusSummary(),
       thresholds: getFeedThresholds(),
-      exnessBridgeEnvDetected: Boolean(
-        process.env.EXNESS_MT5_HOST || process.env.EXNESS_BRIDGE_URL || process.env.MT5_LOGIN
-      ),
+      exnessBridgeEnvDetected: getBridgeRequirements().bridgeEndpointConfigured,
+      exnessBridgeConfigured: getBridgeRequirements().bridgeConfigured,
       instruments: instrumentDiagnostics,
     });
   });
@@ -668,37 +1016,12 @@ async function startServer() {
     } = req.body ?? {};
 
     if (typeof emergencyStopLocked === 'boolean') {
-      state.autopilot.emergencyStopLocked = emergencyStopLocked;
-      if (emergencyStopLocked) {
-        state.autopilot.newEntriesEnabled = false;
-        const reason = lockReason || 'Owner triggered Emergency Stop Lock.';
-        state.autopilot.lockReason = reason;
-        appendAudit(
-          state,
-          'AUTOPILOT',
-          'EMERGENCY_STOP_LOCKED',
-          reason
-        );
-        addNotification(
-          state,
-          {
-            eventId: `EMERGENCY-STOP-${Date.now()}`,
-            eventType: 'EMERGENCY_STOP',
-            title: 'EMERGENCY STOP ACTIVATED',
-            message: 'All new robot entries blocked. Open positions remain monitored by safety guards.',
-            environment: state.account.environment,
-          },
-          globalWsBroadcast as any
-        );
-      } else {
-        state.autopilot.lockReason = undefined;
-        appendAudit(
-          state,
-          'AUTOPILOT',
-          'EMERGENCY_STOP_CLEARED',
-          'Owner explicitly cleared Emergency Stop Lock. New entries remain gated.'
-        );
-      }
+      applyEmergencyStop(
+        state,
+        emergencyStopLocked,
+        { reason: typeof lockReason === 'string' ? lockReason : undefined },
+        globalWsBroadcast as any
+      );
     }
 
     if (typeof scanningEnabled === 'boolean') {
@@ -731,7 +1054,246 @@ async function startServer() {
     }
 
     saveState(state);
-    res.json({ autopilot: state.autopilot, auditLogs: state.auditLogs, notifications: state.notifications });
+    res.json({
+      autopilot: state.autopilot,
+      environmentControls: ensureEnvironmentControls(state),
+      account: state.account,
+      auditLogs: state.auditLogs,
+      notifications: state.notifications,
+    });
+  });
+
+  // Exness MT5 Broker Connections API (strictly DEMO/REAL isolated; never exposes passwords or fakes connections)
+  const buildLiveBrokerConnectionsPayload = (state: AppStateSnapshot) => {
+    const controls = ensureEnvironmentControls(state);
+    const demoConnected = isBrokerEnvironmentConnected('DEMO');
+    const realConnected = isBrokerEnvironmentConnected('REAL');
+
+    let demoFeedHealth: FeedStatus = 'DISCONNECTED';
+    if (demoConnected) {
+      const exnessTelemetries = state.instruments
+        .filter((i) => i.status === 'Active')
+        .map((i) => marketFeedHub.getTelemetry(i, 'M1'))
+        .filter((t) => t.providerType === 'EXNESS_BRIDGE');
+      if (exnessTelemetries.some((t) => t.feedStatus === 'FRESH')) {
+        demoFeedHealth = 'FRESH';
+      } else if (exnessTelemetries.some((t) => t.feedStatus === 'DELAYED')) {
+        demoFeedHealth = 'DELAYED';
+      } else if (exnessTelemetries.some((t) => t.feedStatus === 'STALE')) {
+        demoFeedHealth = 'STALE';
+      } else {
+        // Bridge connected & authenticated, awaiting first genuine tick (never report FRESH from heartbeat alone)
+        demoFeedHealth =
+          marketFeedHub.getExnessDemoHeartbeatMs() !== null &&
+          Date.now() - (marketFeedHub.getExnessDemoHeartbeatMs() ?? 0) <= getHeartbeatTimeoutMs()
+            ? 'DELAYED'
+            : 'DISCONNECTED';
+      }
+    }
+
+    // REAL ingestion remains strictly disabled in Phase 1
+    const realFeedHealth: FeedStatus = realConnected ? 'DELAYED' : 'DISCONNECTED';
+
+    return getBrokerConnectionsResponse({
+      demoFeedHealth,
+      realFeedHealth,
+      lastDemoTickAtMs: getBrokerEnvironmentLastTickMs('DEMO'),
+      lastRealTickAtMs: getBrokerEnvironmentLastTickMs('REAL'),
+      realLocked: controls.realStatus !== 'OPEN',
+      realTradingAuthorized: controls.realTradingAuthorized,
+    });
+  };
+
+  // Owner Authentication endpoints (fail-closed server-side; never trusts browser body flags)
+  app.get('/api/owner/auth-status', (req, res) => {
+    const configured = isOwnerAuthConfigured();
+    if (!configured) {
+      return res.json({ configured: false, authenticated: false });
+    }
+    const check = verifyOwnerAuth(req.headers.authorization, req.headers.cookie);
+    return res.json({
+      configured: true,
+      authenticated: check.ok,
+      method: check.ok ? check.method : undefined,
+    });
+  });
+
+  app.post('/api/owner/session', requireStrictCsrf, (req, res) => {
+    // Global ceiling prevents rotating X-Forwarded-For bypass; per-IP adds defense-in-depth
+    if (!ownerGlobalLoginRateLimiter('owner-login:global')) {
+      return res.status(429).json({ error: 'Global owner authentication rate limit exceeded. Please wait and retry.' });
+    }
+    const clientKey = `owner-login:${req.ip || 'unknown'}`;
+    if (!ownerLoginRateLimiter(clientKey)) {
+      return res.status(429).json({ error: 'Too many authentication attempts. Please wait a minute and retry.' });
+    }
+    const token = req.body?.token;
+    const result = createOwnerSession(token);
+    if (!result.ok) {
+      return res.status(result.status).json({ error: result.error });
+    }
+    const maxAgeSec = Math.max(60, Math.floor((result.expiresAtMs - Date.now()) / 1000));
+    const matchedOrigin = typeof res.locals.matchedOrigin === 'string' ? res.locals.matchedOrigin : null;
+    res.setHeader('Set-Cookie', buildOwnerCookieHeader(req, result.sessionToken, maxAgeSec, matchedOrigin));
+    return res.json({ ok: true, authenticated: true, expiresAtMs: result.expiresAtMs });
+  });
+
+  app.post('/api/owner/logout', requireStrictCsrf, (req, res) => {
+    revokeOwnerSession(req.headers.cookie);
+    const matchedOrigin = typeof res.locals.matchedOrigin === 'string' ? res.locals.matchedOrigin : null;
+    res.setHeader('Set-Cookie', buildOwnerCookieHeader(req, '', 0, matchedOrigin));
+    return res.json({ ok: true, authenticated: false });
+  });
+
+  app.get('/api/broker-connections', requireOwnerAuth, (_req, res) => {
+    const state = loadState();
+    res.json(buildLiveBrokerConnectionsPayload(state));
+  });
+
+  app.post('/api/broker-connections/connect', requireOwnerAuth, requireCookieCsrf, async (req, res) => {
+    const validation = validateMt5ConnectInput(req.body);
+    if (!validation.ok) {
+      return res.status(400).json({ error: validation.error });
+    }
+    const state = loadState();
+    const result = await connectExnessMt5(validation.data);
+
+    // Log ONLY masked account ID & server — never log or persist password
+    appendAudit(
+      state,
+      'SYSTEM',
+      result.ok ? 'EXNESS_MT5_CONNECTED' : 'EXNESS_MT5_CONNECT_FAILED',
+      result.ok
+        ? `Authenticated ${validation.data.environment} Exness MT5 (${result.maskedLogin} @ ${result.server}). Trading authorization remains unchanged.`
+        : `Blocked/failed ${validation.data.environment} Exness MT5 connect (${result.maskedLogin} @ ${result.server}): ${result.error}`
+    );
+
+    if (result.ok && validation.data.environment === 'DEMO') {
+      state.account.connected = true;
+      state.account.exnessBridgeConnected = true;
+      state.account.exnessBridgeStatus = 'CONNECTED';
+      state.account.gatewayStatus = 'Healthy';
+      state.account.maskedAccountId = result.maskedLogin;
+      if (typeof result.balance === 'number') state.account.balance = result.balance;
+      if (typeof result.equity === 'number') state.account.equity = result.equity;
+      if (result.currency) state.account.currency = result.currency;
+      state.account.lastSyncAt = new Date().toISOString();
+      if (result.sessionId) {
+        marketFeedHub.activateExnessBridgeSession(result.sessionId);
+      }
+    } else if (result.ok && validation.data.environment === 'REAL') {
+      // CRITICAL SAFETY: Connecting REAL broker NEVER unlocks REAL mode or authorizes trading
+      const controls = ensureEnvironmentControls(state);
+      controls.realBrokerConnected = true;
+      controls.realBrokerStatus = 'CONNECTED';
+      controls.realMaskedAccountId = result.maskedLogin;
+      if (typeof result.balance === 'number') controls.realBalance = result.balance;
+      if (typeof result.equity === 'number') controls.realEquity = result.equity;
+      controls.lastReconciliationAt = new Date().toISOString();
+    }
+
+    addNotification(
+      state,
+      {
+        eventId: `MT5-CONN-${validation.data.environment}-${Date.now()}`,
+        eventType: result.ok ? 'BROKER_RECONNECTED' : 'BROKER_REJECTED',
+        title: result.ok
+          ? `[${validation.data.environment}] Exness MT5 Connected`
+          : `[${validation.data.environment}] Exness MT5 Connection Failed`,
+        message: result.ok
+          ? `Authenticated ${result.maskedLogin} on ${result.server}. Trade execution authorization was NOT changed.`
+          : result.error || 'MT5 bridge authentication failed.',
+        environment: validation.data.environment,
+        brokerName: `Exness MT5 (${validation.data.environment})`,
+        maskedAccountId: result.maskedLogin,
+      },
+      globalWsBroadcast as any
+    );
+
+    saveState(state);
+
+    const payload = buildLiveBrokerConnectionsPayload(state);
+    if (!result.ok) {
+      return res.status(result.httpStatus).json({
+        error: result.error,
+        missingInfrastructure: result.missingInfrastructure,
+        connections: payload,
+        account: hydrateLiveStateSnapshot(state).account,
+      });
+    }
+
+    return res.json({
+      ok: true,
+      connections: payload,
+      account: hydrateLiveStateSnapshot(state).account,
+    });
+  });
+
+  app.post('/api/broker-connections/disconnect', requireOwnerAuth, requireCookieCsrf, async (req, res) => {
+    const env =
+      req.body?.environment === 'REAL'
+        ? 'REAL'
+        : req.body?.environment === 'DEMO'
+          ? 'DEMO'
+          : null;
+    if (!env) {
+      return res.status(400).json({ error: 'environment must be DEMO or REAL.' });
+    }
+
+    const state = loadState();
+    const disconnected = await disconnectExnessMt5(env);
+
+    if (env === 'DEMO') {
+      marketFeedHub.deactivateExnessBridge();
+      state.account.connected = false;
+      state.account.exnessBridgeConnected = false;
+      state.account.exnessBridgeStatus = 'DISCONNECTED';
+      state.account.gatewayStatus =
+        marketFeedHub.isChartObservationEnabled() && marketFeedHub.isUpstreamConnected()
+          ? 'Observation Only'
+          : 'Disconnected';
+      state.autopilot.newEntriesEnabled = false;
+      state.account.lastSyncAt = new Date().toISOString();
+    } else {
+      const controls = ensureEnvironmentControls(state);
+      controls.realBrokerConnected = false;
+      controls.realBrokerStatus = 'DISCONNECTED';
+      controls.realTradingAuthorized = false;
+      // Ensure REAL stays safely locked when broker disconnects
+      controls.realStatus = 'LOCKED';
+      controls.lockedAt = new Date().toISOString();
+      controls.lockReason = 'REAL broker disconnected from Broker Connections page.';
+      state.account.realModeEnabled = false;
+    }
+
+    appendAudit(
+      state,
+      'SYSTEM',
+      'EXNESS_MT5_DISCONNECTED',
+      `Disconnected ${env} Exness MT5 session (${disconnected.maskedLogin ?? 'none'} @ ${disconnected.server ?? 'unassigned'}).`
+    );
+
+    addNotification(
+      state,
+      {
+        eventId: `MT5-DISC-${env}-${Date.now()}`,
+        eventType: 'BROKER_DISCONNECTED',
+        title: `[${env}] Exness MT5 Disconnected`,
+        message: `${env} broker connection closed cleanly. New ${env} entries are blocked.`,
+        environment: env,
+        brokerName: `Exness MT5 (${env})`,
+        maskedAccountId: disconnected.maskedLogin ?? undefined,
+      },
+      globalWsBroadcast as any
+    );
+
+    saveState(state);
+
+    return res.json({
+      ok: true,
+      connections: buildLiveBrokerConnectionsPayload(state),
+      account: hydrateLiveStateSnapshot(state).account,
+    });
   });
 
   // Broker Gateway connection / disconnect (never fabricates connected Exness bridge)
@@ -742,11 +1304,8 @@ async function startServer() {
       return res.status(400).json({ error: 'connected boolean is required.' });
     }
 
-    const exnessBridgeEnvDetected = Boolean(
-      process.env.EXNESS_MT5_HOST || process.env.EXNESS_BRIDGE_URL || process.env.MT5_LOGIN
-    );
-
-    if (connected && !exnessBridgeEnvDetected && !marketFeedHub.isGatewayConnected()) {
+    const bridgeReqs = getBridgeRequirements();
+    if (connected && !bridgeReqs.bridgeConfigured && !isBrokerEnvironmentConnected('DEMO')) {
       state.account.connected = false;
       state.account.exnessBridgeConnected = false;
       state.account.exnessBridgeStatus = 'DISCONNECTED';
@@ -826,25 +1385,188 @@ async function startServer() {
     res.json({ account: hydrated.account, autopilot: hydrated.autopilot, auditLogs: hydrated.auditLogs, notifications: hydrated.notifications });
   });
 
-  // Optional direct push endpoint for a real Exness MT5/MT4 EA bridge (Demo only)
-  app.post('/api/broker/ingest-tick', (req, res) => {
-    const { instrumentId, bid, ask, sourceTimestampMs, tradeQty } = req.body ?? {};
-    const numBid = Number(bid);
-    const numAsk = Number(ask);
-    if (typeof instrumentId !== 'string' || !Number.isFinite(numBid) || !Number.isFinite(numAsk) || numBid <= 0 || numAsk <= 0) {
-      return res.status(400).json({ error: 'Valid instrumentId, positive bid, and positive ask are required.' });
+  // Authenticated Exness MT5 DEMO bridge heartbeat endpoint (independent of genuine ticks)
+  app.post('/api/broker/heartbeat', (req, res) => {
+    const auth = verifyBridgeBearerToken(req.headers.authorization);
+    if (!auth.ok) {
+      return res.status(auth.status).json({ error: auth.error });
     }
-    const tick = marketFeedHub.ingestExternalExnessTick({
-      instrumentId,
-      bid: numBid,
-      ask: numAsk,
-      sourceTimestampMs: Number.isFinite(Number(sourceTimestampMs)) ? Number(sourceTimestampMs) : undefined,
-      tradeQty: Number.isFinite(Number(tradeQty)) ? Number(tradeQty) : undefined,
+
+    const clientKey = `hb:${req.ip || 'unknown'}`;
+    if (!heartbeatRateLimiter(clientKey)) {
+      return res.status(429).json({ error: 'Rate limit exceeded for bridge heartbeat.' });
+    }
+
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return res.status(400).json({ error: 'Request body must be a JSON object.' });
+    }
+
+    const { environment, sessionId, timestampMs, mt5Connected } = body as Record<string, unknown>;
+    if (environment === 'REAL') {
+      return res.status(403).json({
+        error: 'REAL heartbeat rejected: REAL environment is locked and REAL bridge ingestion is disabled.',
+      });
+    }
+    if (environment !== 'DEMO') {
+      return res.status(400).json({ error: 'Explicit environment="DEMO" is required.' });
+    }
+
+    const sessionCheck = validateActiveBridgeSession('DEMO', sessionId);
+    if (!sessionCheck.ok) {
+      return res.status(403).json({ error: sessionCheck.error });
+    }
+
+    const nowMs = Date.now();
+    const tsMs = typeof timestampMs === 'number' ? timestampMs : Number.NaN;
+    if (!Number.isFinite(tsMs) || tsMs <= 0 || !Number.isInteger(tsMs)) {
+      return res.status(400).json({
+        error: 'Valid integer UTC Unix epoch millisecond timestampMs is required.',
+      });
+    }
+    if (tsMs > nowMs + EXNESS_FUTURE_TIMESTAMP_TOLERANCE_MS) {
+      return res.status(400).json({
+        error: `Heartbeat timestampMs exceeds allowed future skew tolerance (${EXNESS_FUTURE_TIMESTAMP_TOLERANCE_MS}ms).`,
+      });
+    }
+    if (nowMs - tsMs > 60_000) {
+      return res.status(400).json({
+        error: 'Heartbeat timestampMs is too old (> 60000ms). Ensure Windows NTP clock sync.',
+      });
+    }
+
+    if (mt5Connected !== undefined && typeof mt5Connected !== 'boolean') {
+      return res.status(400).json({ error: 'mt5Connected must be a boolean when provided.' });
+    }
+
+    const terminalConnected = mt5Connected ?? true;
+    if (terminalConnected) {
+      recordBrokerEnvironmentHeartbeat('DEMO', nowMs);
+      marketFeedHub.recordExnessHeartbeat(nowMs, (sessionId as string).trim(), true);
+    } else {
+      clearBrokerEnvironmentHeartbeat('DEMO');
+      marketFeedHub.recordExnessHeartbeat(nowMs, (sessionId as string).trim(), false);
+    }
+
+    const state = loadState();
+    const connectionsPayload = buildLiveBrokerConnectionsPayload(state);
+    return res.json({
+      ok: true,
+      environment: 'DEMO',
+      bridgeStatus: connectionsPayload.demo.status,
+      mt5Connected: terminalConnected,
+      heartbeatAtMs: nowMs,
+      heartbeatNy: formatNyDateTime(nowMs, { includeSeconds: true, includeOffset: true }),
+      heartbeatUtc: `${new Date(nowMs).toISOString().slice(0, 10)} ${formatUtcHms(nowMs, true)}`,
+      lastGenuineTickAtMs: connectionsPayload.demo.lastGenuineTickAtMs,
+      feedStatus: connectionsPayload.demo.feedHealth,
     });
-    if (!tick) {
-      return res.status(409).json({ error: 'Instrument not registered or invalid Exness bridge tick payload.' });
+  });
+
+  // Hardened, authenticated push ingestion endpoint for Exness MT5 DEMO bridge only
+  app.post('/api/broker/ingest-tick', (req, res) => {
+    const auth = verifyBridgeBearerToken(req.headers.authorization);
+    if (!auth.ok) {
+      return res.status(auth.status).json({ error: auth.error });
     }
-    res.json({ ok: true, tick });
+
+    const clientKey = `tick:${req.ip || 'unknown'}`;
+    if (!ingestRateLimiter(clientKey)) {
+      return res.status(429).json({ error: 'Rate limit exceeded for bridge tick ingestion.' });
+    }
+
+    const body = req.body;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return res.status(400).json({ error: 'Request body must be a JSON object.' });
+    }
+
+    const {
+      environment,
+      sessionId,
+      instrumentId,
+      brokerSymbol,
+      bid,
+      ask,
+      sourceTimestampMs,
+      tradePrice,
+      tradeQty,
+      brokerTickVolume,
+      tickId,
+    } = body as Record<string, unknown>;
+
+    if (environment === 'REAL') {
+      return res.status(403).json({
+        error: 'REAL tick ingestion is disabled. DEMO sessions cannot authorize REAL market data.',
+      });
+    }
+    if (environment !== 'DEMO') {
+      return res.status(400).json({ error: 'Explicit environment="DEMO" is required.' });
+    }
+
+    const sessionCheck = validateActiveBridgeSession('DEMO', sessionId);
+    if (!sessionCheck.ok) {
+      return res.status(403).json({ error: sessionCheck.error });
+    }
+
+    if (typeof instrumentId !== 'string' || !instrumentId.trim()) {
+      return res.status(400).json({ error: 'instrumentId string is required.' });
+    }
+    if (brokerSymbol !== undefined && typeof brokerSymbol !== 'string') {
+      return res.status(400).json({ error: 'brokerSymbol must be a string when provided.' });
+    }
+    if (typeof bid !== 'number' || typeof ask !== 'number' || !Number.isFinite(bid) || !Number.isFinite(ask)) {
+      return res.status(400).json({ error: 'Finite numeric bid and ask values are required.' });
+    }
+    if (typeof sourceTimestampMs !== 'number' || !Number.isFinite(sourceTimestampMs) || !Number.isInteger(sourceTimestampMs)) {
+      return res.status(400).json({
+        error: 'Integer UTC Unix epoch millisecond sourceTimestampMs is required.',
+      });
+    }
+    if (tradePrice !== undefined && tradePrice !== null && (typeof tradePrice !== 'number' || !Number.isFinite(tradePrice))) {
+      return res.status(400).json({ error: 'tradePrice must be a finite number when provided.' });
+    }
+    if (tradeQty !== undefined && tradeQty !== null && (typeof tradeQty !== 'number' || !Number.isFinite(tradeQty))) {
+      return res.status(400).json({ error: 'tradeQty must be a finite number when provided.' });
+    }
+    if (
+      brokerTickVolume !== undefined &&
+      brokerTickVolume !== null &&
+      (typeof brokerTickVolume !== 'number' || !Number.isFinite(brokerTickVolume) || brokerTickVolume < 0)
+    ) {
+      return res.status(400).json({ error: 'brokerTickVolume must be a non-negative finite number when provided.' });
+    }
+    if (tickId !== undefined && tickId !== null && typeof tickId !== 'string' && typeof tickId !== 'number') {
+      return res.status(400).json({ error: 'tickId must be a string or number when provided.' });
+    }
+
+    const result = marketFeedHub.ingestExternalExnessTickDetailed({
+      instrumentId: instrumentId.trim(),
+      brokerSymbol: typeof brokerSymbol === 'string' ? brokerSymbol.trim() : undefined,
+      environment: 'DEMO',
+      sessionId: (sessionId as string).trim(),
+      requireActiveSession: true,
+      bid,
+      ask,
+      sourceTimestampMs,
+      tradePrice: typeof tradePrice === 'number' ? tradePrice : null,
+      tradeQty: typeof tradeQty === 'number' ? tradeQty : null,
+      brokerTickVolume: typeof brokerTickVolume === 'number' ? brokerTickVolume : null,
+      tickId: tickId as string | number | null | undefined,
+    });
+
+    if (!result.ok) {
+      return res.status(result.reason === 'INACTIVE_SESSION' || result.reason === 'REAL_DISABLED' ? 403 : 409).json({
+        ok: false,
+        reason: result.reason,
+        error: result.error,
+      });
+    }
+
+    if (result.tick.sourceTimestampMs !== null) {
+      recordBrokerEnvironmentTick('DEMO', result.tick.sourceTimestampMs);
+    }
+
+    return res.json({ ok: true, tick: result.tick });
   });
 
   // Update Risk Settings with Hard 2% Combined Open Risk Invariant
@@ -1181,8 +1903,10 @@ async function startServer() {
     const liveTelemetry = inst ? marketFeedHub.getTelemetry(inst, setup.timeframe) : null;
     const allGatesPassed = setup.gates.every((g) => g.passed);
 
+    const controls = ensureEnvironmentControls(state);
     if (
       state.autopilot.emergencyStopLocked ||
+      controls.demoStatus !== 'OPEN' ||
       !state.account.exnessBridgeConnected ||
       !state.account.connected ||
       !inst ||
@@ -1193,15 +1917,17 @@ async function startServer() {
       !allGatesPassed ||
       setup.calculatedLotSize <= 0
     ) {
-      const blockReason = !state.account.exnessBridgeConnected
-        ? 'EXNESS BRIDGE: DISCONNECTED.'
-        : liveTelemetry?.isProxyData
-          ? 'Market feed is PROXY DATA — NOT BROKER DATA.'
-          : liveTelemetry?.feedStatus !== 'FRESH'
-            ? `Feed freshness is ${liveTelemetry?.feedStatus ?? 'UNAVAILABLE'} (FRESH required).`
-            : state.autopilot.emergencyStopLocked
-              ? 'Emergency Stop Lock is active.'
-              : 'Mandatory safety/specification gate failed.';
+      const blockReason = controls.demoStatus !== 'OPEN'
+        ? 'DEMO environment is LOCKED.'
+        : !state.account.exnessBridgeConnected
+          ? 'EXNESS BRIDGE: DISCONNECTED.'
+          : liveTelemetry?.isProxyData
+            ? 'Market feed is PROXY DATA — NOT BROKER DATA.'
+            : liveTelemetry?.feedStatus !== 'FRESH'
+              ? `Feed freshness is ${liveTelemetry?.feedStatus ?? 'UNAVAILABLE'} (FRESH required).`
+              : state.autopilot.emergencyStopLocked
+                ? 'Emergency Stop Lock is active.'
+                : 'Mandatory safety/specification gate failed.';
 
       addNotification(
         state,
@@ -1426,14 +2152,34 @@ async function startServer() {
   // REAL Environment Order Execution Gateway with Strict Safety Isolation
   app.post('/api/executions/real-order', (req, res) => {
     const state = loadState();
+    const controls = ensureEnvironmentControls(state);
 
-    // 1. REAL execution remains disabled by default
-    if (!state.account.realModeEnabled) {
+    // 0. Emergency Stop & REAL LOCK checks
+    if (state.autopilot.emergencyStopLocked) {
+      return res.status(403).json({
+        error: 'REAL execution blocked: Emergency Stop Lock is active.',
+      });
+    }
+    if (controls.realStatus !== 'OPEN') {
+      appendAudit(
+        state,
+        'AUTH',
+        'REAL_ORDER_BLOCKED_LOCKED',
+        `REAL execution blocked: REAL environment is ${controls.realStatus}.`
+      );
+      saveState(state);
+      return res.status(403).json({
+        error: 'REAL execution blocked: REAL environment is LOCKED.',
+      });
+    }
+
+    // 1. REAL execution remains disabled unless explicitly authorized separately
+    if (!controls.realTradingAuthorized || !state.account.realModeEnabled) {
       appendAudit(
         state,
         'AUTH',
         'REAL_ORDER_BLOCKED',
-        'REAL execution blocked: Real-account trading is disabled by default. Explicit owner authorization required.'
+        'REAL execution blocked: Separate REAL trading authorization is DISABLED.'
       );
       addNotification(
         state,
@@ -1442,10 +2188,10 @@ async function startServer() {
           eventType: 'ORDER_REJECTED',
           title: 'REAL Order Blocked: Execution Disabled',
           message:
-            'REAL execution is disabled by default. Connecting a REAL account does not authorize trading.',
+            'Opening REAL mode does not authorize trading. Separate explicit REAL TRADING AUTHORIZATION is required.',
           environment: 'REAL',
           brokerName: 'Exness Real (MT5)',
-          maskedAccountId: 'EXN-REAL-••••9012',
+          maskedAccountId: controls.realMaskedAccountId,
           deliveryStatus: 'DELIVERED',
         },
         globalWsBroadcast as any
@@ -1453,7 +2199,7 @@ async function startServer() {
       saveState(state);
       return res.status(403).json({
         error:
-          'REAL execution blocked: Real-account trading is disabled by default. Explicit owner authorization and authenticated MT5 Real bridge required.',
+          'REAL execution blocked: Separate REAL trading authorization is DISABLED. Opening REAL does not authorize trading.',
       });
     }
 
@@ -1727,7 +2473,11 @@ async function startServer() {
 
   const sendWs = (ws: WebSocket, msg: MarketWsServerMessage) => {
     if (ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(msg));
+      try {
+        ws.send(JSON.stringify(msg));
+      } catch {
+        // Ignore transient write error on closing socket
+      }
     }
   };
 
@@ -1735,7 +2485,11 @@ async function startServer() {
     const payload = JSON.stringify(msg);
     for (const c of clients) {
       if (c.ws.readyState === WebSocket.OPEN) {
-        c.ws.send(payload);
+        try {
+          c.ws.send(payload);
+        } catch {
+          // Ignore transient write error on closing socket
+        }
       }
     }
   };
@@ -1855,7 +2609,11 @@ async function startServer() {
       } satisfies MarketWsServerMessage);
       for (const c of clients) {
         if (c.instrumentId === tick.instrumentId && c.ws.readyState === WebSocket.OPEN) {
-          c.ws.send(payload);
+          try {
+            c.ws.send(payload);
+          } catch {
+            // Ignore transient write error on closing socket
+          }
         }
       }
     }
@@ -1878,7 +2636,11 @@ async function startServer() {
       } satisfies MarketWsServerMessage);
       for (const c of clients) {
         if (c.instrumentId === evt.instrumentId && c.ws.readyState === WebSocket.OPEN) {
-          c.ws.send(payload);
+          try {
+            c.ws.send(payload);
+          } catch {
+            // Ignore transient write error on closing socket
+          }
         }
       }
     }
@@ -1919,14 +2681,18 @@ async function startServer() {
       } satisfies MarketWsServerMessage);
       for (const c of clients) {
         if (c.instrumentId === evt.instrumentId && c.ws.readyState === WebSocket.OPEN) {
-          c.ws.send(payload);
+          try {
+            c.ws.send(payload);
+          } catch {
+            // Ignore transient write error on closing socket
+          }
         }
       }
 
-      // If feed became stale or disconnected, record notification
+      // If feed became stale or disconnected, record deduplicated notification without redundant disk writes
       if (evt.status === 'STALE' || evt.status === 'DISCONNECTED') {
         const state = loadState();
-        addNotification(
+        const created = addNotification(
           state,
           {
             eventId: `FEED-STATUS-${evt.instrumentId}-${Math.floor(Date.now() / 60000)}`,
@@ -1938,7 +2704,9 @@ async function startServer() {
           },
           globalWsBroadcast as any
         );
-        saveState(state);
+        if (created) {
+          saveState(state);
+        }
       }
     }
   );
@@ -1957,7 +2725,11 @@ async function startServer() {
       } satisfies MarketWsServerMessage);
       for (const c of clients) {
         if (c.ws.readyState === WebSocket.OPEN) {
-          c.ws.send(payload);
+          try {
+            c.ws.send(payload);
+          } catch {
+            // Ignore transient write error on closing socket
+          }
         }
       }
     }

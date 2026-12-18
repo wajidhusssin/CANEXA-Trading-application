@@ -7,12 +7,16 @@ import {
   Briefcase,
   Check,
   CheckCheck,
+  ChevronDown,
+  ChevronRight,
   Compass,
   FileText,
   Gauge,
   Layers,
+  Lock,
   Menu,
   Moon,
+  Plug,
   Radar,
   Search,
   Settings,
@@ -31,6 +35,7 @@ import type {
   AutopilotState,
   BrokerAccount,
   CabNotification,
+  EnvironmentControlState,
   NavSection,
   NotificationSettingsState,
 } from '../types/cabnexa';
@@ -45,6 +50,8 @@ interface TerminalShellProps {
   onChangeAccent: (accent: AccentPreset) => void;
   account: BrokerAccount;
   autopilot: AutopilotState;
+  environmentControls?: EnvironmentControlState;
+  onLockReal?: (reason?: string) => void;
   onToggleEmergencyStop: () => void;
   notifications: CabNotification[];
   notificationSettings?: NotificationSettingsState;
@@ -55,9 +62,21 @@ interface TerminalShellProps {
   children: React.ReactNode;
 }
 
+interface NavChildItem {
+  id: NavSection;
+  label: string;
+}
+
+interface NavItem {
+  id: NavSection;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  children?: NavChildItem[];
+}
+
 interface NavGroup {
   label: string;
-  items: { id: NavSection; label: string; icon: React.ComponentType<{ className?: string }> }[];
+  items: NavItem[];
 }
 
 const NAV_GROUPS: NavGroup[] = [
@@ -89,6 +108,12 @@ const NAV_GROUPS: NavGroup[] = [
   {
     label: 'Operations',
     items: [
+      {
+        id: 'broker-connections',
+        label: 'Broker Gateway',
+        icon: Plug,
+        children: [{ id: 'broker-connections', label: 'Broker Connections' }],
+      },
       { id: 'admin', label: 'Admin & Roadmap', icon: Settings },
     ],
   },
@@ -110,6 +135,8 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
   onChangeAccent,
   account,
   autopilot,
+  environmentControls,
+  onLockReal,
   onToggleEmergencyStop,
   notifications,
   notificationSettings,
@@ -120,6 +147,7 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
   children,
 }) => {
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [brokerGatewayOpen, setBrokerGatewayOpen] = useState(true);
   const [notifModalOpen, setNotifModalOpen] = useState(false);
   const [showSettingsView, setShowSettingsView] = useState(false);
   const [settingsEnvTab, setSettingsEnvTab] = useState<'DEMO' | 'REAL'>('DEMO');
@@ -231,7 +259,13 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
       n.eventType !== 'MARKET_DATA_STALE' &&
       n.eventType !== 'RISK_REJECTED' &&
       n.eventType !== 'BROKER_REJECTED' &&
-      n.eventType !== 'ORDER_REJECTED'
+      n.eventType !== 'ORDER_REJECTED' &&
+      n.eventType !== 'REAL_ENVIRONMENT_OPENED' &&
+      n.eventType !== 'REAL_ENVIRONMENT_LOCKED' &&
+      n.eventType !== 'REAL_TRADING_AUTHORIZED' &&
+      n.eventType !== 'REAL_TRADING_REVOKED' &&
+      n.eventType !== 'REAL_READINESS_FAILED' &&
+      n.eventType !== 'DEMO_ENVIRONMENT_TOGGLED'
     ) {
       return false;
     }
@@ -250,8 +284,18 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
   });
 
   const nyZone = getNewYorkZoneInfo(nowMs);
-  const activeLabel =
-    NAV_GROUPS.flatMap((g) => g.items).find((i) => i.id === activeSection)?.label ?? 'Dashboard';
+  const activeLabel = (() => {
+    for (const group of NAV_GROUPS) {
+      for (const item of group.items) {
+        if (item.children) {
+          const child = item.children.find((c) => c.id === activeSection);
+          if (child) return child.label;
+        }
+        if (item.id === activeSection) return item.label;
+      }
+    }
+    return 'Dashboard';
+  })();
 
   const sidebarContent = (
     <div className="flex h-full flex-col justify-between bg-white dark:bg-[#0F1521] border-r border-slate-200 dark:border-slate-800/80">
@@ -290,7 +334,86 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
               </div>
               {group.items.map((item) => {
                 const Icon = item.icon;
+                const hasChildren = Boolean(item.children && item.children.length > 0);
+                const isChildActive = Boolean(
+                  item.children?.some((child) => child.id === activeSection)
+                );
                 const isActive = activeSection === item.id;
+
+                if (hasChildren && item.children) {
+                  return (
+                    <div key={`${item.label}-${item.id}`} className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setBrokerGatewayOpen((prev) => !prev);
+                          if (!isChildActive) {
+                            onSelectSection(item.id);
+                            setMobileNavOpen(false);
+                          }
+                        }}
+                        aria-expanded={brokerGatewayOpen}
+                        className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap ${
+                          isChildActive
+                            ? 'text-slate-900 dark:text-white bg-slate-100/80 dark:bg-slate-800/50'
+                            : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white'
+                        }`}
+                      >
+                        <span className="flex items-center gap-2.5 min-w-0">
+                          <Icon className="w-4 h-4 shrink-0" />
+                          <span className="truncate">{item.label}</span>
+                        </span>
+                        {brokerGatewayOpen ? (
+                          <ChevronDown className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                        ) : (
+                          <ChevronRight className="w-3.5 h-3.5 shrink-0 text-slate-400" />
+                        )}
+                      </button>
+
+                      {brokerGatewayOpen && (
+                        <div className="ml-4 pl-2.5 border-l border-slate-200 dark:border-slate-700/80 space-y-1">
+                          {item.children.map((child) => {
+                            const childActive = activeSection === child.id;
+                            return (
+                              <button
+                                key={child.id}
+                                type="button"
+                                onClick={() => {
+                                  onSelectSection(child.id);
+                                  setMobileNavOpen(false);
+                                }}
+                                style={
+                                  childActive
+                                    ? {
+                                        backgroundColor: 'var(--accent-subtle)',
+                                        color: 'var(--accent)',
+                                      }
+                                    : undefined
+                                }
+                                className={`w-full flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                                  childActive
+                                    ? 'font-semibold'
+                                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-900 dark:hover:text-white'
+                                }`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                                    account.exnessBridgeConnected
+                                      ? 'bg-emerald-500'
+                                      : 'bg-slate-400 dark:bg-slate-500'
+                                  }`}
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate">{child.label}</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
                 return (
                   <button
                     key={item.id}
@@ -325,9 +448,27 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
 
       <div className="p-4 border-t border-slate-200 dark:border-slate-800/80 space-y-2 text-xs">
         <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
-          <span>Real Account</span>
+          <span>DEMO Env</span>
+          <span className="font-mono font-semibold text-blue-600 dark:text-blue-400">
+            {environmentControls?.demoStatus ?? 'OPEN'}
+          </span>
+        </div>
+        <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+          <span>REAL Env</span>
+          <span
+            className={`font-mono font-semibold ${
+              environmentControls?.realStatus === 'OPEN'
+                ? 'text-red-500'
+                : 'text-amber-600 dark:text-amber-400'
+            }`}
+          >
+            {environmentControls?.realStatus ?? 'LOCKED'}
+          </span>
+        </div>
+        <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
+          <span>REAL Trading</span>
           <span className="font-mono font-medium text-slate-900 dark:text-slate-200">
-            {account.realModeEnabled ? 'ENABLED' : 'DISABLED'}
+            {environmentControls?.realTradingAuthorized ? 'ENABLED' : 'DISABLED'}
           </span>
         </div>
         <div className="flex items-center justify-between text-slate-600 dark:text-slate-400">
@@ -491,6 +632,33 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
               )}
             </button>
 
+            {/* Always-Visible REAL LOCK Safety Control */}
+            <button
+              type="button"
+              onClick={() => {
+                if (environmentControls?.realStatus === 'OPEN' && onLockReal) {
+                  onLockReal('Owner clicked always-visible header REAL LOCK button.');
+                } else {
+                  onSelectSection('admin');
+                }
+              }}
+              title={
+                environmentControls?.realStatus === 'OPEN'
+                  ? 'Click to IMMEDIATELY LOCK REAL environment and block all new REAL entries'
+                  : 'REAL environment is LOCKED (click to open Owner Console)'
+              }
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-xs font-mono font-bold transition-colors whitespace-nowrap shrink-0 ${
+                environmentControls?.realStatus === 'OPEN'
+                  ? 'bg-amber-600 text-white hover:bg-red-600'
+                  : 'border border-amber-300 dark:border-amber-800/80 text-amber-700 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-950/30'
+              }`}
+            >
+              <Lock className="w-3.5 h-3.5" />
+              <span>
+                {environmentControls?.realStatus === 'OPEN' ? 'LOCK REAL' : 'REAL: LOCKED'}
+              </span>
+            </button>
+
             {/* Emergency Stop Primary Safety Control */}
             <button
               type="button"
@@ -507,13 +675,35 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
           </div>
         </header>
 
+        {/* Active REAL Environment Prominent Warning Banner */}
+        {environmentControls?.realStatus === 'OPEN' && !autopilot.emergencyStopLocked && (
+          <div className="bg-amber-600 text-white px-4 py-2 flex items-center justify-between text-xs font-medium shadow-inner">
+            <div className="flex items-center gap-2">
+              <Shield className="w-4 h-4 shrink-0" />
+              <span>
+                <strong>REAL ENVIRONMENT OPEN ({environmentControls.realMaskedAccountId})</strong> — REAL Trading Authorization:{' '}
+                <strong>{environmentControls.realTradingAuthorized ? 'ENABLED' : 'DISABLED'}</strong>.
+              </span>
+            </div>
+            {onLockReal && (
+              <button
+                type="button"
+                onClick={() => onLockReal('Owner triggered LOCK REAL from top warning banner.')}
+                className="px-2.5 py-1 rounded bg-white text-amber-800 text-[11px] font-bold hover:bg-amber-50"
+              >
+                LOCK REAL NOW
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Emergency Stop Warning Banner */}
         {autopilot.emergencyStopLocked && (
           <div className="bg-red-600 text-white px-4 py-2.5 flex items-center justify-between text-xs font-medium shadow-inner">
             <div className="flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0" />
               <span>
-                EMERGENCY STOP LOCKED: All autonomous scanning and entry execution are blocked.
+                EMERGENCY STOP LOCKED: All autonomous scanning and entry execution are blocked (REAL forcibly LOCKED).
                 {autopilot.lockReason ? ` (${autopilot.lockReason})` : ''}
               </span>
             </div>

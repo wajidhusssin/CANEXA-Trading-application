@@ -15,7 +15,8 @@ export type NavSection =
   | 'risk'
   | 'instruments'
   | 'learning'
-  | 'admin';
+  | 'admin'
+  | 'broker-connections';
 
 export type AccentPreset = 'emerald' | 'cobalt' | 'amber' | 'slate';
 
@@ -37,6 +38,65 @@ export interface BrokerAccount {
   gatewayStatus: 'Healthy' | 'Observation Only' | 'Degraded' | 'Disconnected';
   lastSyncAt: string;
   dataFreshnessSec: number;
+}
+
+export type BrokerConnectionState = 'CONNECTED' | 'DISCONNECTED' | 'CONNECTING' | 'ERROR';
+
+export interface BrokerConnectionSnapshot {
+  environment: EnvironmentMode;
+  broker: 'Exness';
+  platform: 'MetaTrader 5';
+  status: BrokerConnectionState;
+  maskedLogin: string | null;
+  server: string | null;
+  authenticated: boolean;
+  lastConnectedAt: string | null;
+  lastConnectedNy: string | null;
+  lastConnectedUtc: string | null;
+  lastAttemptAt: string | null;
+  lastGenuineTickAtMs: number | null;
+  lastGenuineTickNy: string | null;
+  lastGenuineTickUtc: string | null;
+  lastHeartbeatAtMs?: number | null;
+  lastHeartbeatNy?: string | null;
+  lastHeartbeatUtc?: string | null;
+  feedHealth: FeedStatus;
+  balance: number | null;
+  equity: number | null;
+  currency: string | null;
+  errorMessage: string | null;
+  missingInfrastructure: string[];
+  tradingAuthorized: boolean;
+  realLocked: boolean;
+}
+
+export interface BrokerReportedInstrumentSpec {
+  brokerSymbol: string;
+  digits?: number;
+  tickSize?: number;
+  contractSize?: number;
+  minLot?: number;
+  maxLot?: number;
+  lotStep?: number;
+  currencyProfit?: string;
+}
+
+export interface BrokerBridgeRequirement {
+  id: string;
+  label: string;
+  configured: boolean;
+  required: boolean;
+  detail: string;
+}
+
+export interface BrokerConnectionsResponse {
+  bridgeConfigured: boolean;
+  bridgeEndpointConfigured: boolean;
+  bridgeTokenConfigured: boolean;
+  bridgeRequirements: BrokerBridgeRequirement[];
+  demo: BrokerConnectionSnapshot;
+  real: BrokerConnectionSnapshot;
+  checkedAtIso: string;
 }
 
 export interface CapitalEvent {
@@ -211,10 +271,14 @@ export interface MarketTick {
   mid: number;
   spreadPoints: number;
   tradeQty: number;
+  brokerTickVolume?: number | null;
+  quoteOnly?: boolean;
+  isGenuineTrade?: boolean;
   volumeBasis: string;
   tradeable?: boolean;
   quoteId?: number;
   tradeId?: number;
+  tickId?: string;
 }
 
 export interface CandleReconciliationResult {

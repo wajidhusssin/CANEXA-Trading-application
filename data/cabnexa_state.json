@@ -15,7 +15,7 @@
     "exnessBridgeStatus": "DISCONNECTED",
     "chartObservationActive": true,
     "gatewayStatus": "Disconnected",
-    "lastSyncAt": "2026-12-18T14:19:54.631Z",
+    "lastSyncAt": "2026-12-18T20:21:17.564Z",
     "dataFreshnessSec": 999
   },
   "autopilot": {
@@ -23,7 +23,7 @@
     "newEntriesEnabled": false,
     "positionManagementActive": true,
     "emergencyStopLocked": false,
-    "lastScanAt": "2026-12-18T14:19:54.631Z"
+    "lastScanAt": "2026-12-18T20:21:17.564Z"
   },
   "riskSettings": {
     "perTradeRiskPct": 0.5,
@@ -35,7 +35,7 @@
     "minMarginLevelPct": 500,
     "capitalProtectionMode": false,
     "capitalProtectionScaleFactor": 0.5,
-    "updatedAt": "2026-12-18T14:19:54.631Z",
+    "updatedAt": "2026-12-18T20:21:17.564Z",
     "version": 1
   },
   "feedThresholds": {
@@ -382,7 +382,7 @@
       "currentPrice": 2641.2,
       "stopLoss": 2624.5,
       "takeProfit": 2655.4,
-      "openedAt": "2026-12-18T11:19:54.632Z",
+      "openedAt": "2026-12-18T17:21:17.564Z",
       "strategyVersion": "v1.0-demo-provisional",
       "openRiskUsd": 125.76,
       "openRiskPct": 0.5,
@@ -404,8 +404,8 @@
       "currentPrice": 1.0518,
       "stopLoss": 1.0457,
       "takeProfit": 1.0562,
-      "openedAt": "2026-12-17T12:19:54.632Z",
-      "closedAt": "2026-12-17T20:19:54.632Z",
+      "openedAt": "2026-12-17T18:21:17.564Z",
+      "closedAt": "2026-12-18T02:21:17.564Z",
       "strategyVersion": "v1.0-demo-provisional",
       "openRiskUsd": 124.5,
       "openRiskPct": 0.5,
@@ -436,7 +436,7 @@
         "CAB-RSK-06"
       ],
       "decision": "EXECUTED_DEMO",
-      "timestamp": "2026-12-18T11:19:54.632Z",
+      "timestamp": "2026-12-18T17:21:17.564Z",
       "proposedEntry": 2634.7,
       "actualFill": 2634.8,
       "stopLoss": 2624.5,
@@ -461,7 +461,7 @@
         "CAB-CTX-01"
       ],
       "decision": "REJECTED",
-      "timestamp": "2026-12-18T09:19:54.632Z",
+      "timestamp": "2026-12-18T15:21:17.564Z",
       "proposedEntry": 21150,
       "stopLoss": 21080,
       "lotSize": 0,
@@ -490,7 +490,7 @@
         "CAB-RSK-06"
       ],
       "decision": "CLOSED",
-      "timestamp": "2026-12-17T12:19:54.632Z",
+      "timestamp": "2026-12-17T18:21:17.564Z",
       "proposedEntry": 1.0492,
       "actualFill": 1.0492,
       "stopLoss": 1.0457,
@@ -513,7 +513,7 @@
       "environment": "DEMO",
       "instrumentId": "inst-gold",
       "symbol": "GOLD/USD",
-      "createdAt": "2026-12-18T12:19:54.632Z",
+      "createdAt": "2026-12-18T18:21:17.564Z",
       "sessionWindow": "London / NY Overlap",
       "bias": "Bullish",
       "evidence": "H1 structure held higher low above 2624.50 following a 2.4x relative tick-volume selling climax candle on M15.",
@@ -581,7 +581,7 @@
   "auditLogs": [
     {
       "id": "AUD-001",
-      "timestamp": "2026-12-18T14:19:54.631Z",
+      "timestamp": "2026-12-18T20:21:17.564Z",
       "actor": "System / Owner",
       "environment": "DEMO",
       "category": "SYSTEM",
@@ -590,7 +590,7 @@
     },
     {
       "id": "AUD-002",
-      "timestamp": "2026-12-18T14:19:54.631Z",
+      "timestamp": "2026-12-18T20:21:17.564Z",
       "actor": "Risk Engine",
       "environment": "DEMO",
       "category": "RISK",
@@ -725,7 +725,24 @@
   },
   "notifications": [
     {
-      "id": "NOTIF-1797603594632-145",
+      "id": "NOTIF-1797625278192-760",
+      "eventId": "FEED-STATUS-inst-btc-29960421",
+      "eventType": "MARKET_FEED_STATUS",
+      "title": "Market Feed Alert: STALE",
+      "message": "Instrument feed status is STALE. Reason: Genuine event age 3s (> 3s stale threshold)",
+      "instrumentId": "inst-btc",
+      "environment": "DEMO",
+      "brokerName": "Exness Demo",
+      "maskedAccountId": "EXN-DEMO-••••4821",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "sourceTimestampMs": 1797625278192,
+      "createdAt": "2026-12-18T20:21:18.192Z",
+      "nyTimeString": "2026-12-18 15:21:18 EST (UTC-5)",
+      "utcTimeString": "2026-12-18T20:21:18.192Z"
+    },
+    {
+      "id": "NOTIF-1797625277564-380",
       "eventId": "PERSIST-ENV-REAL",
       "eventType": "CAB_GENERATED",
       "title": "Persisted Real",
@@ -735,13 +752,13 @@
       "maskedAccountId": "EXN-REAL-••••9012",
       "deliveryStatus": "DELIVERED",
       "read": false,
-      "sourceTimestampMs": 1797603594632,
-      "createdAt": "2026-12-18T14:19:54.632Z",
-      "nyTimeString": "2026-12-18 09:19:54 EST (UTC-5)",
-      "utcTimeString": "2026-12-18T14:19:54.632Z"
+      "sourceTimestampMs": 1797625277564,
+      "createdAt": "2026-12-18T20:21:17.564Z",
+      "nyTimeString": "2026-12-18 15:21:17 EST (UTC-5)",
+      "utcTimeString": "2026-12-18T20:21:17.564Z"
     },
     {
-      "id": "NOTIF-1797603594632-614",
+      "id": "NOTIF-1797625277564-909",
       "eventId": "PERSIST-ENV-DEMO",
       "eventType": "CAB_GENERATED",
       "title": "Persisted Demo",
@@ -751,10 +768,26 @@
       "maskedAccountId": "EXN-DEMO-••••4821",
       "deliveryStatus": "DELIVERED",
       "read": false,
-      "sourceTimestampMs": 1797603594632,
-      "createdAt": "2026-12-18T14:19:54.632Z",
-      "nyTimeString": "2026-12-18 09:19:54 EST (UTC-5)",
-      "utcTimeString": "2026-12-18T14:19:54.632Z"
+      "sourceTimestampMs": 1797625277564,
+      "createdAt": "2026-12-18T20:21:17.564Z",
+      "nyTimeString": "2026-12-18 15:21:17 EST (UTC-5)",
+      "utcTimeString": "2026-12-18T20:21:17.564Z"
     }
-  ]
+  ],
+  "environmentControls": {
+    "demoStatus": "OPEN",
+    "realStatus": "LOCKED",
+    "realTradingAuthorized": false,
+    "realBrokerConnected": false,
+    "realBrokerStatus": "DISCONNECTED",
+    "realMaskedAccountId": "EXN-REAL-••••9012",
+    "realBalance": 50000,
+    "realEquity": 50000,
+    "realFreeMargin": 50000,
+    "realOpenPositionsCount": 0,
+    "realAggregateRiskPct": 0,
+    "lastReconciliationAt": "2026-12-18T20:21:17.564Z",
+    "lockedAt": "2026-12-18T20:21:17.564Z",
+    "lockReason": "Initial setup security baseline: REAL starts strictly LOCKED."
+  }
 }

@@ -128,16 +128,40 @@ const TIMEFRAME_SECONDS: Record<Timeframe, number> = {
 
 const LOCAL_DRAWINGS_KEY = 'cabnexa_drawings_v1';
 
-function getPriceDecimalsCount(instrument: InstrumentSpec | undefined): number {
+function getPriceDecimalsCount(
+  instrument: InstrumentSpec | undefined,
+  providerType?: 'OANDA_V20' | 'EXNESS_BRIDGE' | 'PUBLIC_PROXY'
+): number {
   if (!instrument) return 2;
-  if (instrument.tickSize <= 0.00005) return 5;
-  if (instrument.tickSize <= 0.001) return 3;
-  if (instrument.tickSize >= 0.1) return 1;
-  return 2;
+  const tick = instrument.tickSize;
+  let tickDecimals = 2;
+  if (Number.isFinite(tick) && tick > 0) {
+    if (tick >= 1) tickDecimals = 0;
+    else {
+      const derived = Math.round(-Math.log10(tick));
+      tickDecimals = Math.max(0, Math.min(8, derived));
+    }
+  }
+  // Proxy crypto spot feeds (e.g. BTCUSDT) quote to 2 decimals even if broker CFD spec is 0.1
+  if (providerType === 'PUBLIC_PROXY' && instrument.requestedLabel === 'BitcoinUSD') {
+    return Math.max(tickDecimals, 2);
+  }
+  if (providerType === 'PUBLIC_PROXY' && instrument.requestedLabel === 'EUR/USD') {
+    return Math.max(tickDecimals, 5);
+  }
+  return tickDecimals;
 }
 
-function formatPriceDecimals(instrument: InstrumentSpec | undefined, value: number): string {
-  return value.toFixed(getPriceDecimalsCount(instrument));
+function getPriceMinMove(decimals: number): number {
+  return Number(Math.pow(10, -decimals).toFixed(decimals));
+}
+
+function formatPriceDecimals(
+  instrument: InstrumentSpec | undefined,
+  value: number,
+  providerType?: 'OANDA_V20' | 'EXNESS_BRIDGE' | 'PUBLIC_PROXY'
+): string {
+  return value.toFixed(getPriceDecimalsCount(instrument, providerType));
 }
 
 function readLocalDrawings(key: string): ChartDrawing[] {
@@ -231,6 +255,8 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   const [showAnnotations, setShowAnnotations] = useState(true);
+  const showAnnotationsRef = useRef<boolean>(showAnnotations);
+  showAnnotationsRef.current = showAnnotations;
   const [feedRowsVisible, setFeedRowsVisible] = useState<boolean>(() => {
     const saved = localStorage.getItem('cabnexa_feed_rows_visible_v1');
     return saved !== null ? saved === 'true' : true;
@@ -291,6 +317,8 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
   const markersPluginRef = useRef<ISeriesMarkersPluginApi<Time> | null>(null);
   const drawingPrimitiveRef = useRef<ChartDrawingPrimitive | null>(null);
   const priceLinesRef = useRef<IPriceLine[]>([]);
+  const liveBidLineRef = useRef<IPriceLine | null>(null);
+  const liveAskLineRef = useRef<IPriceLine | null>(null);
 
   // Pointer drag interaction state ref
   const dragStateRef = useRef<{
@@ -322,10 +350,35 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
   >([]);
   const lastSeqRef = useRef<number>(0);
   const syncingRef = useRef<boolean>(false);
+  const fetchRequestIdRef = useRef<number>(0);
   const selectedInstrumentIdRef = useRef<string>(selectedInstrumentId);
   const timeframeRef = useRef<Timeframe>(timeframe);
   const providerTypeRef = useRef<'OANDA_V20' | 'EXNESS_BRIDGE' | 'PUBLIC_PROXY'>(providerType);
   providerTypeRef.current = providerType;
+
+  // Batched non-chart React UI telemetry flush refs (keeps chart rendering 100% synchronous while preventing 150Hz React storms)
+  const uiFlushTimerRef = useRef<number | null>(null);
+  const uiTickBufferRef = useRef<MarketTick[]>([]);
+  const uiPendingRef = useRef<{
+    ticksLast60s?: number;
+    quoteCount60s?: number;
+    tradeCount60s?: number;
+    totalQuoteEvents?: number;
+    totalTradeEvents?: number;
+    lastTickReceivedAtMs?: number | null;
+    lastQuoteReceiptMs?: number | null;
+    lastSourceTimestampMs?: number | null;
+    heartbeatAtMs?: number | null;
+    liveQuote?: LiveQuoteSnapshot;
+    lastTrade?: TradeSnapshot | null;
+    feedStatus?: FeedStatus;
+    feedStatusReason?: string | undefined;
+    providerType?: 'OANDA_V20' | 'EXNESS_BRIDGE' | 'PUBLIC_PROXY';
+    actualSource?: string;
+    exnessBridgeConnected?: boolean;
+    latencyMetrics?: LatencyMetrics;
+    activeCandle?: CandleBar;
+  }>({});
 
   const marketMetaRef = useRef<{
     validated: boolean;
@@ -346,6 +399,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
   const reconnectTimerRef = useRef<number | null>(null);
   const reconnectAttemptRef = useRef<number>(0);
   const needsResyncRef = useRef<boolean>(false);
+  const lastWsMessageAtRef = useRef<number>(Date.now());
   const lastTickReceivedAtRef = useRef<number | null>(null);
   const lastQuoteReceiptRef = useRef<number | null>(null);
   const lastSourceTimestampRef = useRef<number | null>(null);
@@ -359,7 +413,9 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
   timeframeRef.current = timeframe;
 
   const activeInst = instruments.find((i) => i.id === selectedInstrumentId);
-  const activeDecimals = getPriceDecimalsCount(activeInst);
+  const activeInstRef = useRef<InstrumentSpec | undefined>(activeInst);
+  activeInstRef.current = activeInst;
+  const activeDecimals = getPriceDecimalsCount(activeInst, providerType);
   const drawingStorageKey = `${selectedInstrumentId}::${timeframe}`;
 
   // Persist drawings to localStorage + backend API
@@ -676,11 +732,128 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
     []
   );
 
+  const removeLiveQuoteLines = useCallback(() => {
+    const candleSeries = candleSeriesRef.current;
+    if (candleSeries) {
+      if (liveBidLineRef.current) {
+        try {
+          candleSeries.removePriceLine(liveBidLineRef.current);
+        } catch {
+          // Ignore disposed series
+        }
+      }
+      if (liveAskLineRef.current) {
+        try {
+          candleSeries.removePriceLine(liveAskLineRef.current);
+        } catch {
+          // Ignore disposed series
+        }
+      }
+    }
+    liveBidLineRef.current = null;
+    liveAskLineRef.current = null;
+  }, []);
+
+  // Moves live Bid/Ask reference lines in place without recreating the chart or polluting candle/volume data
+  const updateLiveQuoteLines = useCallback((bid: number | null, ask: number | null) => {
+    const candleSeries = candleSeriesRef.current;
+    if (!candleSeries) return;
+
+    if (typeof bid === 'number' && Number.isFinite(bid) && bid > 0) {
+      if (!liveBidLineRef.current) {
+        liveBidLineRef.current = candleSeries.createPriceLine({
+          price: bid,
+          color: 'rgba(220, 38, 38, 0.7)',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: 'Bid',
+        });
+      } else {
+        liveBidLineRef.current.applyOptions({ price: bid });
+      }
+    }
+
+    if (typeof ask === 'number' && Number.isFinite(ask) && ask > 0) {
+      if (!liveAskLineRef.current) {
+        liveAskLineRef.current = candleSeries.createPriceLine({
+          price: ask,
+          color: 'rgba(22, 163, 74, 0.7)',
+          lineWidth: 1,
+          lineStyle: LineStyle.Dotted,
+          axisLabelVisible: true,
+          title: 'Ask',
+        });
+      } else {
+        liveAskLineRef.current.applyOptions({ price: ask });
+      }
+    }
+  }, []);
+
+  const flushUiTelemetry = useCallback(() => {
+    if (uiFlushTimerRef.current !== null) {
+      window.clearTimeout(uiFlushTimerRef.current);
+      uiFlushTimerRef.current = null;
+    }
+    const pending = uiPendingRef.current;
+    uiPendingRef.current = {};
+
+    if (pending.lastTickReceivedAtMs !== undefined) setLastTickReceivedAtMs(pending.lastTickReceivedAtMs);
+    if (pending.lastQuoteReceiptMs !== undefined) setLastQuoteReceiptMs(pending.lastQuoteReceiptMs);
+    if (pending.lastSourceTimestampMs !== undefined) setLastSourceTimestampMs(pending.lastSourceTimestampMs);
+    if (pending.heartbeatAtMs !== undefined) setHeartbeatAtMs(pending.heartbeatAtMs);
+    if (pending.ticksLast60s !== undefined) setTicksLast60s(pending.ticksLast60s);
+    if (pending.quoteCount60s !== undefined) setQuoteCount60s(pending.quoteCount60s);
+    if (pending.tradeCount60s !== undefined) setTradeCount60s(pending.tradeCount60s);
+    if (pending.totalQuoteEvents !== undefined) setTotalQuoteEvents(pending.totalQuoteEvents);
+    if (pending.totalTradeEvents !== undefined) setTotalTradeEvents(pending.totalTradeEvents);
+    if (pending.lastTrade !== undefined) setLastTradeSnap(pending.lastTrade);
+    if (pending.liveQuote !== undefined) setLiveQuote(pending.liveQuote);
+    if (pending.feedStatus !== undefined) setFeedStatus(pending.feedStatus);
+    if (pending.feedStatusReason !== undefined) setFeedStatusReason(pending.feedStatusReason);
+    if (pending.providerType !== undefined) {
+      setProviderType(pending.providerType);
+      setIsProxyData(pending.providerType === 'PUBLIC_PROXY');
+      setProxyWarningLabel(
+        pending.providerType === 'PUBLIC_PROXY' ? 'PROXY DATA — NOT BROKER DATA' : null
+      );
+    }
+    if (pending.actualSource !== undefined) setActualSource(pending.actualSource);
+    if (pending.exnessBridgeConnected !== undefined) {
+      setExnessBridgeConnected(pending.exnessBridgeConnected);
+    }
+    if (pending.latencyMetrics !== undefined) setLatencyMetrics(pending.latencyMetrics);
+    if (pending.activeCandle !== undefined) setActiveCandle(pending.activeCandle);
+
+    if (uiTickBufferRef.current.length > 0) {
+      const batch = uiTickBufferRef.current;
+      uiTickBufferRef.current = [];
+      setTickStream((prev) => [...batch, ...prev].slice(0, 40));
+    }
+  }, []);
+
+  const scheduleUiFlush = useCallback(() => {
+    if (uiFlushTimerRef.current !== null) return;
+    uiFlushTimerRef.current = window.setTimeout(() => {
+      flushUiTelemetry();
+    }, 80);
+  }, [flushUiTelemetry]);
+
   const syncSeriesData = useCallback(
     (data: MarketDataResponse, fitViewport: boolean) => {
       const candleSeries = candleSeriesRef.current;
       const volumeSeries = volumeSeriesRef.current;
       if (!candleSeries || !volumeSeries) return;
+
+      const precision = getPriceDecimalsCount(data.instrument, data.telemetry?.providerType);
+      const minMove = getPriceMinMove(precision);
+      candleSeries.applyOptions({
+        priceFormat: {
+          type: 'price',
+          precision,
+          minMove,
+        },
+      });
 
       barsRef.current = data.bars.map((b) => ({ ...b }));
       lastSeqRef.current = data.lastSeq ?? 0;
@@ -707,22 +880,31 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
         }))
       );
 
-      applyAnnotationsToSeries(data.annotations, showAnnotations);
+      applyAnnotationsToSeries(data.annotations, showAnnotationsRef.current);
+
+      removeLiveQuoteLines();
+      if (data.telemetry?.lastQuote) {
+        updateLiveQuoteLines(data.telemetry.lastQuote.bid, data.telemetry.lastQuote.ask);
+      } else if (data.latestTick) {
+        updateLiveQuoteLines(data.latestTick.bid, data.latestTick.ask);
+      }
 
       drawingPrimitiveRef.current?.updateState({
         bars: barsRef.current,
         timeframeSec: TIMEFRAME_SECONDS[data.timeframe],
-        priceDecimals: getPriceDecimalsCount(data.instrument),
+        priceDecimals: precision,
       });
 
       if (fitViewport) {
         chartApiRef.current?.timeScale().fitContent();
       }
     },
-    [applyAnnotationsToSeries, showAnnotations]
+    [applyAnnotationsToSeries, removeLiveQuoteLines, updateLiveQuoteLines]
   );
 
-  // Incremental tick handler — cleanly separates BOOK_TICKER (BBO quote only) vs TRADE/BROKER price events
+  // Incremental tick handler — cleanly separates BOOK_TICKER (BBO quote only) vs TRADE/BROKER price events.
+  // Updates Lightweight Charts series and live Bid/Ask price lines synchronously on every genuine tick,
+  // while batching non-chart React telemetry state updates to stay smooth even at 150+ ticks/sec.
   const handleIncomingTick = useCallback(
     (
       tick: MarketTick,
@@ -763,26 +945,28 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
 
       lastSeqRef.current = tick.seq;
       lastTickReceivedAtRef.current = tick.serverTimeMs;
-      setLastTickReceivedAtMs(tick.serverTimeMs);
 
-      if (tick.eventType === 'BOOK_TICKER' || tick.eventType === 'OANDA_PRICE' || tick.eventType === 'EXNESS_BRIDGE') {
+      if (
+        tick.eventType === 'BOOK_TICKER' ||
+        tick.eventType === 'OANDA_PRICE' ||
+        tick.eventType === 'EXNESS_BRIDGE'
+      ) {
         lastQuoteReceiptRef.current = tick.serverTimeMs;
-        setLastQuoteReceiptMs(tick.serverTimeMs);
+        uiPendingRef.current.lastQuoteReceiptMs = tick.serverTimeMs;
       }
       if (meta?.heartbeatAtMs !== undefined) {
         heartbeatAtRef.current = meta.heartbeatAtMs;
-        setHeartbeatAtMs(meta.heartbeatAtMs);
+        uiPendingRef.current.heartbeatAtMs = meta.heartbeatAtMs;
       }
-      if (typeof meta?.quoteCount60s === 'number') setQuoteCount60s(meta.quoteCount60s);
-      if (typeof meta?.tradeCount60s === 'number') setTradeCount60s(meta.tradeCount60s);
-      if (typeof meta?.totalQuoteEvents === 'number') setTotalQuoteEvents(meta.totalQuoteEvents);
-      if (typeof meta?.totalTradeEvents === 'number') setTotalTradeEvents(meta.totalTradeEvents);
-      if (meta?.lastTrade !== undefined) setLastTradeSnap(meta.lastTrade);
-
       if (tick.hasSourceTimestamp && tick.sourceTimestampMs !== null) {
         lastSourceTimestampRef.current = tick.sourceTimestampMs;
-        setLastSourceTimestampMs(tick.sourceTimestampMs);
+        uiPendingRef.current.lastSourceTimestampMs = tick.sourceTimestampMs;
       }
+
+      // Immediately move live Bid/Ask reference lines on the chart for EVERY genuine quote/tick
+      const qBid = meta?.lastQuote?.bid ?? tick.bid;
+      const qAsk = meta?.lastQuote?.ask ?? tick.ask;
+      updateLiveQuoteLines(qBid, qAsk);
 
       gatewayDisconnectedRef.current = false;
       const syncedNowMs = frontendRxMs + serverClockOffsetMsRef.current;
@@ -798,26 +982,36 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
               ? 'DELAYED'
               : 'STALE';
 
-      setFeedStatus(nextStatus);
-      setFeedStatusReason(
+      uiPendingRef.current.lastTickReceivedAtMs = tick.serverTimeMs;
+      uiPendingRef.current.ticksLast60s = windowCount60s;
+      if (typeof meta?.quoteCount60s === 'number') uiPendingRef.current.quoteCount60s = meta.quoteCount60s;
+      if (typeof meta?.tradeCount60s === 'number') uiPendingRef.current.tradeCount60s = meta.tradeCount60s;
+      if (typeof meta?.totalQuoteEvents === 'number') {
+        uiPendingRef.current.totalQuoteEvents = meta.totalQuoteEvents;
+      }
+      if (typeof meta?.totalTradeEvents === 'number') {
+        uiPendingRef.current.totalTradeEvents = meta.totalTradeEvents;
+      }
+      if (meta?.lastTrade !== undefined) uiPendingRef.current.lastTrade = meta.lastTrade;
+      uiPendingRef.current.feedStatus = nextStatus;
+      uiPendingRef.current.feedStatusReason =
         ageMs === null
           ? 'Awaiting timestamped trade/price event (quote-only stream)'
           : nextStatus === 'FRESH'
             ? `Genuine age ${Math.round(ageMs)}ms`
-            : `Measured genuine age ${Math.round(ageMs)}ms`
-      );
-      setProviderType(tick.providerType);
-      setIsProxyData(tick.providerType === 'PUBLIC_PROXY');
-      setProxyWarningLabel(tick.providerType === 'PUBLIC_PROXY' ? 'PROXY DATA — NOT BROKER DATA' : null);
-      setActualSource(tick.sourceName);
-      setExnessBridgeConnected(tick.eventType === 'EXNESS_BRIDGE');
-      setTicksLast60s(windowCount60s);
+            : `Measured genuine age ${Math.round(ageMs)}ms`;
+      uiPendingRef.current.providerType = tick.providerType;
+      uiPendingRef.current.actualSource = tick.sourceName;
+      uiPendingRef.current.exnessBridgeConnected = tick.eventType === 'EXNESS_BRIDGE';
 
-      setTickStream((prev) => [tick, ...prev].slice(0, 40));
+      // Keep newest ticks at the front of the batched buffer (capped to 40)
+      uiTickBufferRef.current.unshift(tick);
+      if (uiTickBufferRef.current.length > 40) {
+        uiTickBufferRef.current.length = 40;
+      }
 
-      // Update Live Quote readout (BOOK_TICKER updates quote ONLY; TRADE preserves last BBO bid/ask if present)
       if (meta?.lastQuote) {
-        setLiveQuote({
+        uiPendingRef.current.liveQuote = {
           bid: meta.lastQuote.bid,
           ask: meta.lastQuote.ask,
           mid: meta.lastQuote.mid,
@@ -828,9 +1022,9 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
           sourceTimestampMs: meta.lastQuote.sourceTimestampMs,
           serverTimeMs: meta.lastQuote.serverReceiptMs,
           eventType: meta.lastQuote.eventType,
-        });
+        };
       } else {
-        setLiveQuote({
+        uiPendingRef.current.liveQuote = {
           bid: tick.bid,
           ask: tick.ask,
           mid: tick.mid,
@@ -841,7 +1035,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
           sourceTimestampMs: tick.sourceTimestampMs,
           serverTimeMs: tick.serverTimeMs,
           eventType: tick.eventType,
-        });
+        };
       }
 
       const displayAppliedMs = Date.now();
@@ -852,10 +1046,13 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
       );
       const totalDisplayedMs =
         tick.hasSourceTimestamp && tick.sourceTimestampMs !== null
-          ? Math.max(0, Math.round(displayAppliedMs + serverClockOffsetMsRef.current - tick.sourceTimestampMs))
+          ? Math.max(
+              0,
+              Math.round(displayAppliedMs + serverClockOffsetMsRef.current - tick.sourceTimestampMs)
+            )
           : null;
 
-      setLatencyMetrics({
+      uiPendingRef.current.latencyMetrics = {
         providerEventMs: tick.sourceTimestampMs,
         backendReceiptMs: tick.serverTimeMs,
         backendProcessedMs: tick.backendProcessedAtMs ?? tick.serverTimeMs,
@@ -865,16 +1062,21 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
         backendProcessingMs: tick.backendProcessingDelayMs ?? 0,
         wsDeliveryMs,
         totalDisplayedMs,
-      });
+      };
 
       // CRITICAL VOLUME & CANDLE SEPARATION:
       // Zero-quantity BOOK_TICKER quote updates MUST NOT modify trade-based candles or exchange volume.
-      if (tick.eventType === 'BOOK_TICKER' || !tick.hasSourceTimestamp || tick.sourceTimestampMs === null) {
+      if (
+        tick.eventType === 'BOOK_TICKER' ||
+        !tick.hasSourceTimestamp ||
+        tick.sourceTimestampMs === null
+      ) {
+        scheduleUiFlush();
         return;
       }
 
       if (tick.eventType === 'TRADE') {
-        setLastTradeSnap({
+        uiPendingRef.current.lastTrade = {
           price: tick.mid,
           qty: tick.tradeQty,
           sourceSymbol: tick.sourceSymbol,
@@ -883,7 +1085,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
           serverReceiptMs: tick.serverTimeMs,
           eventType: 'TRADE',
           tradeId: tick.tradeId,
-        });
+        };
       }
 
       const tfSec = TIMEFRAME_SECONDS[timeframeRef.current];
@@ -892,8 +1094,9 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
 
       const bars = barsRef.current;
       const lastBar = bars[bars.length - 1];
+      // Match backend aggregateEventIntoBars: PUBLIC_PROXY uses exchange tradeQty; broker/OANDA uses tick volume +1
       const volIncrement =
-        tick.providerType === 'OANDA_V20' ? 1 : tick.tradeQty > 0 ? tick.tradeQty : 0;
+        tick.providerType === 'PUBLIC_PROXY' ? (tick.tradeQty > 0 ? tick.tradeQty : 0) : 1;
 
       let updatedBar: CandleBar;
 
@@ -926,7 +1129,10 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
                 : 'PUBLIC_PROXY_TRADE',
           priceComponent: tick.providerType === 'PUBLIC_PROXY' ? 'TRADE' : 'MID',
           completionStatus: 'FORMING',
-          elapsedFraction: Math.max(0.05, Math.min(1, (syncedNowMs - bucketTime * 1000) / (tfSec * 1000))),
+          elapsedFraction: Math.max(
+            0.05,
+            Math.min(1, (syncedNowMs - bucketTime * 1000) / (tfSec * 1000))
+          ),
         };
         bars.push(updatedBar);
         if (bars.length > 300) {
@@ -955,9 +1161,11 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
         }
         updatedBar = lastBar;
       } else {
+        scheduleUiFlush();
         return;
       }
 
+      // Immediately update Lightweight Charts candle & volume series synchronously on every tick
       const candleSeries = candleSeriesRef.current;
       const volumeSeries = volumeSeriesRef.current;
 
@@ -983,13 +1191,15 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
       }
 
       drawingPrimitiveRef.current?.updateState({ bars: barsRef.current });
-      setActiveCandle({ ...updatedBar });
+      uiPendingRef.current.activeCandle = { ...updatedBar };
+      scheduleUiFlush();
     },
-    []
+    [scheduleUiFlush, updateLiveQuoteLines]
   );
 
   const fetchMarketData = useCallback(
     async (instId: string, tf: Timeframe, options?: { silent?: boolean; fit?: boolean }) => {
+      const requestId = ++fetchRequestIdRef.current;
       syncingRef.current = true;
       pendingTicksRef.current = [];
       if (!options?.silent) {
@@ -1005,7 +1215,11 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
           throw new Error(data.error || 'Failed to load market data.');
         }
 
-        if (instId !== selectedInstrumentIdRef.current || tf !== timeframeRef.current) {
+        if (
+          requestId !== fetchRequestIdRef.current ||
+          instId !== selectedInstrumentIdRef.current ||
+          tf !== timeframeRef.current
+        ) {
           return;
         }
 
@@ -1143,11 +1357,13 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
           });
         }
       } catch (e) {
-        syncingRef.current = false;
-        pendingTicksRef.current = [];
-        setError(e instanceof Error ? e.message : 'Unable to fetch market data.');
+        if (requestId === fetchRequestIdRef.current) {
+          syncingRef.current = false;
+          pendingTicksRef.current = [];
+          setError(e instanceof Error ? e.message : 'Unable to fetch market data.');
+        }
       } finally {
-        if (!options?.silent) {
+        if (!options?.silent && requestId === fetchRequestIdRef.current) {
           setLoading(false);
         }
       }
@@ -1211,6 +1427,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
       },
     });
 
+    const initialPrecision = getPriceDecimalsCount(activeInstRef.current, providerTypeRef.current);
     const candleSeries = chart.addSeries(CandlestickSeries, {
       upColor: '#16A34A',
       downColor: '#DC2626',
@@ -1219,6 +1436,11 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
       wickDownColor: '#DC2626',
       lastValueVisible: true,
       priceLineVisible: true,
+      priceFormat: {
+        type: 'price',
+        precision: initialPrecision,
+        minMove: getPriceMinMove(initialPrecision),
+      },
     });
 
     candleSeries.priceScale().applyOptions({
@@ -1447,7 +1669,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
         const dp = mapped.point.price - drag.startPoint.price;
         const nextPts = drag.initialPoints.map((p) => ({
           time: Math.round(p.time + dt),
-          price: Number((p.price + dp).toFixed(getPriceDecimalsCount(activeInst))),
+          price: Number((p.price + dp).toFixed(getPriceDecimalsCount(activeInstRef.current, providerTypeRef.current))),
         }));
         const updated = drawingsRef.current.map((d) =>
           d.id === drag.drawingId ? { ...d, points: nextPts } : d
@@ -1562,6 +1784,8 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
       container.removeEventListener('dblclick', handleDoubleClick, true);
       container.removeEventListener('mouseleave', handleMouseLeave);
       priceLinesRef.current = [];
+      liveBidLineRef.current = null;
+      liveAskLineRef.current = null;
       markersPluginRef.current = null;
       if (drawingPrimitiveRef.current && candleSeriesRef.current) {
         try {
@@ -1664,6 +1888,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
 
       ws.onmessage = (event) => {
         const rxMs = Date.now();
+        lastWsMessageAtRef.current = rxMs;
         try {
           const msg = JSON.parse(String(event.data)) as MarketWsServerMessage;
           if (msg.type === 'pong') {
@@ -1827,11 +2052,29 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
 
       pingCounter += 1;
       const ws = wsRef.current;
-      if (ws && ws.readyState === WebSocket.OPEN && pingCounter % 20 === 0) {
-        ws.send(JSON.stringify({ type: 'ping', clientSentAtMs: tClientNow }));
+      if (ws && ws.readyState === WebSocket.OPEN && pingCounter % 10 === 0) {
+        try {
+          ws.send(JSON.stringify({ type: 'ping', clientSentAtMs: tClientNow }));
+        } catch {
+          // Close handler will reconnect
+        }
       }
 
       if (ws && ws.readyState === WebSocket.OPEN) {
+        // Detect silently stalled browser-to-backend WS and force reconnect with backoff
+        if (
+          tClientNow - lastWsMessageAtRef.current >
+          Math.max(10000, marketMetaRef.current.disconnectThresholdMs)
+        ) {
+          setFeedStatus('RECONNECTING');
+          setFeedStatusReason('WebSocket silent timeout; forcing reconnect');
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          return;
+        }
         const oStat = oandaStatusRef.current;
         if (gatewayDisconnectedRef.current || !marketMetaRef.current.validated) {
           setFeedStatus('DISCONNECTED');
@@ -1905,6 +2148,10 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
     return () => {
       unmounted = true;
       window.clearInterval(watchdog);
+      if (uiFlushTimerRef.current !== null) {
+        window.clearTimeout(uiFlushTimerRef.current);
+        uiFlushTimerRef.current = null;
+      }
       if (reconnectTimerRef.current !== null) {
         window.clearTimeout(reconnectTimerRef.current);
         reconnectTimerRef.current = null;
@@ -1916,13 +2163,20 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
     };
   }, [fetchMarketData, handleIncomingTick]);
 
-  // Resubscribe cleanly whenever user switches instrument
+  // Resubscribe cleanly and reset prior instrument lines/buffers whenever user switches instrument
   useEffect(() => {
+    uiPendingRef.current = {};
+    uiTickBufferRef.current = [];
+    if (uiFlushTimerRef.current !== null) {
+      window.clearTimeout(uiFlushTimerRef.current);
+      uiFlushTimerRef.current = null;
+    }
+    removeLiveQuoteLines();
     const ws = wsRef.current;
     if (ws && ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'subscribe', instrumentId: selectedInstrumentId }));
     }
-  }, [selectedInstrumentId]);
+  }, [removeLiveQuoteLines, selectedInstrumentId]);
 
   const handleReconnectOanda = async () => {
     setReconnectingOandaBusy(true);
@@ -2214,21 +2468,21 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
                 <span>
                   Bid:{' '}
                   <strong className="text-red-600 dark:text-red-400 font-bold">
-                    {formatPriceDecimals(activeInst, liveQuote.bid)}
+                    {formatPriceDecimals(activeInst, liveQuote.bid, providerType)}
                   </strong>
                 </span>
                 <span aria-hidden="true">|</span>
                 <span>
                   Ask:{' '}
                   <strong className="text-emerald-600 dark:text-emerald-400 font-bold">
-                    {formatPriceDecimals(activeInst, liveQuote.ask)}
+                    {formatPriceDecimals(activeInst, liveQuote.ask, providerType)}
                   </strong>
                 </span>
                 <span aria-hidden="true">|</span>
                 <span>
                   Mid:{' '}
                   <strong className="text-slate-900 dark:text-slate-100 font-bold">
-                    {liveQuote.mid !== null ? formatPriceDecimals(activeInst, liveQuote.mid) : '--'}
+                    {liveQuote.mid !== null ? formatPriceDecimals(activeInst, liveQuote.mid, providerType) : '--'}
                   </strong>
                 </span>
                 <span aria-hidden="true">|</span>
@@ -2288,9 +2542,11 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
             <span>
               Genuine event age:{' '}
               <strong className="text-slate-900 dark:text-white">
-                {marketData?.telemetry?.lastGenuineSourceEventAgeMs != null
-                  ? `${(marketData.telemetry.lastGenuineSourceEventAgeMs / 1000).toFixed(1)}s`
-                  : `${account.dataFreshnessSec}.0s`}
+                {measuredDataAgeMs !== null
+                  ? `${(measuredDataAgeMs / 1000).toFixed(1)}s`
+                  : marketData?.telemetry?.lastGenuineSourceEventAgeMs != null
+                    ? `${(marketData.telemetry.lastGenuineSourceEventAgeMs / 1000).toFixed(1)}s`
+                    : `${account.dataFreshnessSec}.0s`}
               </strong>
             </span>
             <span aria-hidden="true">|</span>
@@ -2334,14 +2590,14 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
             <span className="text-xs text-slate-500 font-sans uppercase font-medium">Row 8 · OHLC</span>
             {activeCandle ? (
               <div className="flex flex-wrap items-center gap-3 truncate">
-                <span>Open: {formatPriceDecimals(activeInst, activeCandle.open)}</span>
+                <span>Open: {formatPriceDecimals(activeInst, activeCandle.open, providerType)}</span>
                 <span aria-hidden="true">|</span>
-                <span>High: {formatPriceDecimals(activeInst, activeCandle.high)}</span>
+                <span>High: {formatPriceDecimals(activeInst, activeCandle.high, providerType)}</span>
                 <span aria-hidden="true">|</span>
-                <span>Low: {formatPriceDecimals(activeInst, activeCandle.low)}</span>
+                <span>Low: {formatPriceDecimals(activeInst, activeCandle.low, providerType)}</span>
                 <span aria-hidden="true">|</span>
                 <span>
-                  Close: <strong className="text-slate-900 dark:text-white">{formatPriceDecimals(activeInst, activeCandle.close)}</strong>
+                  Close: <strong className="text-slate-900 dark:text-white">{formatPriceDecimals(activeInst, activeCandle.close, providerType)}</strong>
                 </span>
               </div>
             ) : (
@@ -2436,13 +2692,13 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
                           ? 'COMPLETED'
                           : `FORMING (${Math.round((activeCandle.elapsedFraction ?? 1) * 100)}%)`}
                       </span>
-                      <span>O {formatPriceDecimals(activeInst, activeCandle.open)}</span>
-                      <span>H {formatPriceDecimals(activeInst, activeCandle.high)}</span>
-                      <span>L {formatPriceDecimals(activeInst, activeCandle.low)}</span>
+                      <span>O {formatPriceDecimals(activeInst, activeCandle.open, providerType)}</span>
+                      <span>H {formatPriceDecimals(activeInst, activeCandle.high, providerType)}</span>
+                      <span>L {formatPriceDecimals(activeInst, activeCandle.low, providerType)}</span>
                       <span>
                         C{' '}
                         <strong className="text-slate-900 dark:text-white">
-                          {formatPriceDecimals(activeInst, activeCandle.close)}
+                          {formatPriceDecimals(activeInst, activeCandle.close, providerType)}
                         </strong>
                       </span>
                       <span>
@@ -2459,6 +2715,20 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
                   )}
 
                   <div className="flex items-center gap-2 text-[11px]">
+                    {feedStatus !== 'FRESH' && (
+                      <span
+                        title={feedStatusReason}
+                        className={`px-1.5 py-0.5 rounded font-semibold ${
+                          feedStatus === 'DISCONNECTED'
+                            ? 'bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30'
+                            : feedStatus === 'STALE'
+                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30'
+                              : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {feedStatus}
+                      </span>
+                    )}
                     {marketData && marketData.dataGaps > 0 && (
                       <span className="text-amber-600 dark:text-amber-400 font-semibold">
                         {marketData.dataGaps} Missing Intervals
@@ -2483,10 +2753,10 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
                     <span className="font-semibold">
                       Inspecting Bar: {formatNyBarTime(inspectedBar.time)} ({formatUtcBarTime(inspectedBar.time)})
                     </span>
-                    <span>O {formatPriceDecimals(activeInst, inspectedBar.open)}</span>
-                    <span>H {formatPriceDecimals(activeInst, inspectedBar.high)}</span>
-                    <span>L {formatPriceDecimals(activeInst, inspectedBar.low)}</span>
-                    <span>C {formatPriceDecimals(activeInst, inspectedBar.close)}</span>
+                    <span>O {formatPriceDecimals(activeInst, inspectedBar.open, providerType)}</span>
+                    <span>H {formatPriceDecimals(activeInst, inspectedBar.high, providerType)}</span>
+                    <span>L {formatPriceDecimals(activeInst, inspectedBar.low, providerType)}</span>
+                    <span>C {formatPriceDecimals(activeInst, inspectedBar.close, providerType)}</span>
                     <span>Vol {inspectedBar.volume}</span>
                     {inspectedBar.relativeVolume !== undefined && (
                       <span>RelVol {inspectedBar.relativeVolume}x</span>
@@ -2957,13 +3227,13 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
                             {t.providerToBackendDelayMs !== null ? `${t.providerToBackendDelayMs}ms` : '--'}
                           </td>
                           <td className="py-1.5 px-3 text-right text-red-600 dark:text-red-400">
-                            {formatPriceDecimals(activeInst, t.bid)}
+                            {formatPriceDecimals(activeInst, t.bid, t.providerType)}
                           </td>
                           <td className="py-1.5 px-3 text-right text-emerald-600 dark:text-emerald-400">
-                            {formatPriceDecimals(activeInst, t.ask)}
+                            {formatPriceDecimals(activeInst, t.ask, t.providerType)}
                           </td>
                           <td className="py-1.5 px-3 text-right font-semibold text-slate-900 dark:text-white">
-                            {formatPriceDecimals(activeInst, t.mid)}
+                            {formatPriceDecimals(activeInst, t.mid, t.providerType)}
                           </td>
                           <td className="py-1.5 px-3 text-right">
                             {t.eventType === 'OANDA_PRICE'

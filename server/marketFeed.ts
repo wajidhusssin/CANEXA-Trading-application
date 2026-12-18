@@ -19,6 +19,28 @@ import type {
   VolumeSourceType,
 } from '../src/types/cabnexa.ts';
 
+export const EXNESS_FUTURE_TIMESTAMP_TOLERANCE_MS = 5_000;
+export const DEFAULT_EXNESS_MAX_TICK_AGE_MS = 30_000;
+export const EXNESS_REPLAY_CACHE_LIMIT = 512;
+
+export function getExnessMaxTickAgeMs(): number {
+  const raw = Number(process.env.EXNESS_MAX_TICK_AGE_MS);
+  if (Number.isFinite(raw) && raw > 0) {
+    return Math.min(300_000, Math.max(1_000, Math.round(raw)));
+  }
+  return DEFAULT_EXNESS_MAX_TICK_AGE_MS;
+}
+
+function rememberBounded(set: Set<string>, queue: string[], value: string, limit: number): void {
+  if (set.has(value)) return;
+  set.add(value);
+  queue.push(value);
+  while (queue.length > limit) {
+    const oldest = queue.shift();
+    if (oldest !== undefined) set.delete(oldest);
+  }
+}
+
 export const TIMEFRAME_SECONDS: Record<Timeframe, number> = {
   M1: 60,
   M3: 180,
@@ -270,14 +292,26 @@ export function aggregateEventIntoBars(params: {
   tradeQty: number;
   sourceTimestampMs: number | null;
   barSource: string;
+  brokerTickVolume?: number | null;
+  isGenuineTrade?: boolean;
 }): {
   action: 'UPDATED_EXISTING' | 'OPENED_NEW' | 'IGNORED_QUOTE_ONLY' | 'REJECTED_OUT_OF_ORDER';
   finalizedBar?: CandleBar;
   activeBar?: CandleBar;
   gapDetectedIntervals: number;
 } {
-  const { bars, timeframe, eventType, providerType, price, tradeQty, sourceTimestampMs, barSource } =
-    params;
+  const {
+    bars,
+    timeframe,
+    eventType,
+    providerType,
+    price,
+    tradeQty,
+    sourceTimestampMs,
+    barSource,
+    brokerTickVolume,
+    isGenuineTrade,
+  } = params;
 
   // BOOK_TICKER updates bid/ask quotes ONLY — never exchange trade volume or trade counts
   if (eventType === 'BOOK_TICKER') {
@@ -296,10 +330,43 @@ export function aggregateEventIntoBars(params: {
   const lastBar = bars[bars.length - 1];
 
   const isExchangeTrade = eventType === 'TRADE' && providerType === 'PUBLIC_PROXY';
-  const volIncrement = isExchangeTrade ? (tradeQty > 0 ? tradeQty : 0) : 1;
-  const volumeSourceType: VolumeSourceType = isExchangeTrade
-    ? 'EXCHANGE_TRADE_VOLUME'
-    : 'BROKER_TICK_VOLUME';
+  const isExness = providerType === 'EXNESS_BRIDGE' || eventType === 'EXNESS_BRIDGE';
+  const hasRealExnessTrade = isExness && Boolean(isGenuineTrade) && tradeQty > 0;
+  const hasReliableExnessTickVol =
+    isExness &&
+    typeof brokerTickVolume === 'number' &&
+    Number.isFinite(brokerTickVolume) &&
+    brokerTickVolume >= 0;
+
+  let volIncrement = 0;
+  let volumeSourceType: VolumeSourceType = 'UNAVAILABLE';
+  let volumeAvailable = false;
+
+  if (isExchangeTrade) {
+    volIncrement = tradeQty > 0 ? tradeQty : 0;
+    volumeSourceType = 'EXCHANGE_TRADE_VOLUME';
+    volumeAvailable = true;
+  } else if (isExness) {
+    if (hasReliableExnessTickVol) {
+      volIncrement = brokerTickVolume!;
+      volumeSourceType = 'BROKER_TICK_VOLUME';
+      volumeAvailable = true;
+    } else if (hasRealExnessTrade) {
+      volIncrement = tradeQty;
+      volumeSourceType = 'EXCHANGE_TRADE_VOLUME';
+      volumeAvailable = true;
+    } else {
+      // Quote-only Exness update: NEVER fabricate traded volume or broker tick volume
+      volIncrement = 0;
+      volumeSourceType = 'UNAVAILABLE';
+      volumeAvailable = false;
+    }
+  } else {
+    // OANDA v20 existing behavior preserved
+    volIncrement = 1;
+    volumeSourceType = 'BROKER_TICK_VOLUME';
+    volumeAvailable = true;
+  }
 
   if (lastBar && bucketTime < lastBar.time) {
     // Reject late out-of-order event belonging to an already closed/prior bucket
@@ -331,14 +398,19 @@ export function aggregateEventIntoBars(params: {
       close: price,
       volume: roundTo(volIncrement, 6),
       volumeSourceType,
-      volumeAvailable: true,
-      exchangeVolume: isExchangeTrade ? roundTo(volIncrement, 6) : null,
-      brokerTickVolume: isExchangeTrade ? null : 1,
-      quoteCount: eventType === 'OANDA_PRICE' || eventType === 'EXNESS_BRIDGE' ? 1 : 0,
-      tradeCount: isExchangeTrade ? 1 : 0,
+      volumeAvailable,
+      exchangeVolume: isExchangeTrade || hasRealExnessTrade ? roundTo(isExchangeTrade ? volIncrement : tradeQty, 6) : null,
+      brokerTickVolume:
+        !isExchangeTrade && !isExness
+          ? 1
+          : hasReliableExnessTickVol
+            ? roundTo(brokerTickVolume!, 6)
+            : null,
+      quoteCount: eventType === 'OANDA_PRICE' || isExness ? 1 : 0,
+      tradeCount: isExchangeTrade || hasRealExnessTrade ? 1 : 0,
       tickCount: 1,
       source: barSource,
-      priceComponent: isExchangeTrade ? 'TRADE' : 'MID',
+      priceComponent: isExchangeTrade || hasRealExnessTrade ? 'TRADE' : 'MID',
       completionStatus: 'FORMING',
       relativeVolume: 1.0,
       spreadRatio: 1.0,
@@ -356,27 +428,53 @@ export function aggregateEventIntoBars(params: {
     };
   }
 
-  // bucketTime === lastBar.time -> update current forming bar OHLC & volume cleanly
+  // bucketTime === lastBar.time -> update current forming bar OHLC & separate quote vs volume metrics
   lastBar.high = Math.max(lastBar.high, price);
   lastBar.low = Math.min(lastBar.low, price);
   lastBar.close = price;
   lastBar.tickCount = (lastBar.tickCount ?? 0) + 1;
-  lastBar.volumeSourceType = volumeSourceType;
-  lastBar.volumeAvailable = true;
+
   if (isExchangeTrade) {
+    lastBar.volumeSourceType = 'EXCHANGE_TRADE_VOLUME';
+    lastBar.volumeAvailable = true;
     lastBar.tradeCount = (lastBar.tradeCount ?? 0) + 1;
     if (volIncrement > 0) {
       lastBar.volume = roundTo(lastBar.volume + volIncrement, 6);
       lastBar.exchangeVolume = roundTo((lastBar.exchangeVolume ?? 0) + volIncrement, 6);
     }
+    lastBar.priceComponent = 'TRADE';
+  } else if (isExness) {
+    lastBar.quoteCount = (lastBar.quoteCount ?? 0) + 1;
+    if (hasReliableExnessTickVol) {
+      lastBar.volumeSourceType = 'BROKER_TICK_VOLUME';
+      lastBar.volumeAvailable = true;
+      lastBar.brokerTickVolume = roundTo((lastBar.brokerTickVolume ?? 0) + brokerTickVolume!, 6);
+      lastBar.volume = roundTo(lastBar.volume + brokerTickVolume!, 6);
+    }
+    if (hasRealExnessTrade) {
+      lastBar.tradeCount = (lastBar.tradeCount ?? 0) + 1;
+      lastBar.exchangeVolume = roundTo((lastBar.exchangeVolume ?? 0) + tradeQty, 6);
+      if (!hasReliableExnessTickVol) {
+        lastBar.volumeSourceType = 'EXCHANGE_TRADE_VOLUME';
+        lastBar.volumeAvailable = true;
+        lastBar.volume = roundTo(lastBar.volume + tradeQty, 6);
+      }
+      lastBar.priceComponent = 'TRADE';
+    } else if (!lastBar.volumeAvailable) {
+      lastBar.volumeSourceType = 'UNAVAILABLE';
+      lastBar.volumeAvailable = false;
+      lastBar.priceComponent = 'MID';
+    }
   } else {
+    lastBar.volumeSourceType = 'BROKER_TICK_VOLUME';
+    lastBar.volumeAvailable = true;
     lastBar.quoteCount = (lastBar.quoteCount ?? 0) + 1;
     lastBar.volume = roundTo(lastBar.volume + 1, 4);
     lastBar.brokerTickVolume = (lastBar.brokerTickVolume ?? 0) + 1;
+    lastBar.priceComponent = 'MID';
   }
   lastBar.startTimestampMs = startTimestampMs;
   lastBar.endTimestampMs = endTimestampMs;
-  lastBar.priceComponent = isExchangeTrade ? 'TRADE' : 'MID';
   lastBar.completionStatus = 'FORMING';
 
   return {
@@ -545,20 +643,44 @@ interface InstrumentFeedRuntime {
   recentTicks: MarketTick[];
   lastEmittedStatus: FeedStatus;
   exnessBridgeActive: boolean;
+  exnessHeartbeatAtMs: number | null;
+  exnessSessionId: string | null;
+  lastExnessSourceTsMs: number | null;
+  recentExnessTickKeys: Set<string>;
+  recentExnessTickKeyQueue: string[];
+  recentExnessTickIds: Set<string>;
+  recentExnessTickIdQueue: string[];
   reconciliation: CandleReconciliationResult | null;
 }
+
+export type ExnessTickRejectionReason =
+  | 'REAL_DISABLED'
+  | 'INACTIVE_SESSION'
+  | 'UNKNOWN_INSTRUMENT'
+  | 'UNREGISTERED_BROKER_SYMBOL'
+  | 'SYMBOL_MISMATCH'
+  | 'INVALID_PRICE'
+  | 'INVERTED_QUOTE'
+  | 'INVALID_TIMESTAMP'
+  | 'FUTURE_TIMESTAMP'
+  | 'STALE_TICK_AGE'
+  | 'OUT_OF_ORDER'
+  | 'DUPLICATE';
 
 class MarketDataFeedHub extends EventEmitter {
   private feeds = new Map<string, InstrumentFeedRuntime>();
   private binanceSymbolToInstIds = new Map<string, string[]>();
   private oandaSymbolToInstIds = new Map<string, string[]>();
   private gatewayConnected = false; // Exness execution bridge state (strictly false unless real bridge active)
+  private exnessDemoSessionId: string | null = null;
+  private exnessDemoHeartbeatAtMs: number | null = null;
   private chartObservationEnabled = true;
 
   private binanceWs: WebSocket | null = null;
   private binanceConnected = false;
   private binanceLastHeartbeatMs: number | null = null;
   private binancePingTimer: NodeJS.Timeout | null = null;
+  private binanceWatchdogTimer: NodeJS.Timeout | null = null;
   private binanceHasConnectedOnce = false;
   private binanceReconnectTimer: NodeJS.Timeout | null = null;
   private binanceReconnectAttempt = 0;
@@ -706,6 +828,13 @@ class MarketDataFeedHub extends EventEmitter {
           recentTicks: [],
           lastEmittedStatus: 'DISCONNECTED',
           exnessBridgeActive: false,
+          exnessHeartbeatAtMs: null,
+          exnessSessionId: null,
+          lastExnessSourceTsMs: null,
+          recentExnessTickKeys: new Set<string>(),
+          recentExnessTickKeyQueue: [],
+          recentExnessTickIds: new Set<string>(),
+          recentExnessTickIdQueue: [],
           reconciliation: null,
         });
       }
@@ -839,6 +968,10 @@ class MarketDataFeedHub extends EventEmitter {
       clearInterval(this.binancePingTimer);
       this.binancePingTimer = null;
     }
+    if (this.binanceWatchdogTimer) {
+      clearInterval(this.binanceWatchdogTimer);
+      this.binanceWatchdogTimer = null;
+    }
     if (this.binanceWs) {
       try {
         this.binanceWs.close();
@@ -857,6 +990,7 @@ class MarketDataFeedHub extends EventEmitter {
     this.binanceWs = ws;
 
     ws.on('open', () => {
+      if (this.binanceWs !== ws) return;
       const wasReconnect = this.binanceHasConnectedOnce;
       this.binanceHasConnectedOnce = true;
       this.binanceConnected = true;
@@ -874,16 +1008,34 @@ class MarketDataFeedHub extends EventEmitter {
         }
       }, 5000);
 
+      if (this.binanceWatchdogTimer) clearInterval(this.binanceWatchdogTimer);
+      this.binanceWatchdogTimer = setInterval(() => {
+        if (this.binanceWs !== ws || ws.readyState !== WebSocket.OPEN) return;
+        const lastHb = this.binanceLastHeartbeatMs;
+        if (lastHb !== null && Date.now() - lastHb > getHeartbeatTimeoutMs()) {
+          // Half-open/silent socket: force terminate so close handler triggers bounded exponential backoff reconnect
+          this.binanceConnected = false;
+          try {
+            ws.terminate();
+          } catch {
+            // ignore
+          }
+        }
+      }, 1000);
+
       if (wasReconnect) {
         this.handleUpstreamRecovered('PUBLIC_PROXY');
       }
     });
 
     ws.on('pong', () => {
+      if (this.binanceWs !== ws) return;
       this.binanceLastHeartbeatMs = Date.now();
     });
 
     ws.on('message', (raw) => {
+      if (this.binanceWs !== ws) return;
+      this.binanceLastHeartbeatMs = Date.now();
       if (!this.chartObservationEnabled) return;
       try {
         const payload = JSON.parse(raw.toString()) as {
@@ -898,13 +1050,19 @@ class MarketDataFeedHub extends EventEmitter {
     });
 
     ws.on('error', () => {
+      if (this.binanceWs !== ws) return;
       this.binanceConnected = false;
     });
 
     ws.on('close', () => {
+      if (this.binanceWs !== ws) return;
       if (this.binancePingTimer) {
         clearInterval(this.binancePingTimer);
         this.binancePingTimer = null;
+      }
+      if (this.binanceWatchdogTimer) {
+        clearInterval(this.binanceWatchdogTimer);
+        this.binanceWatchdogTimer = null;
       }
       this.binanceConnected = false;
       this.binanceWs = null;
@@ -972,9 +1130,10 @@ class MarketDataFeedHub extends EventEmitter {
         // Preserve genuine BBO quotes if available; do NOT overwrite quote BBO with synthetic trade spreads unless no quote yet
         const bid = feed.lastBid ?? roundedPrice;
         const ask = feed.lastAsk ?? roundedPrice;
+        const minSourceTick = Math.pow(10, -decimals);
         const spreadPoints =
-          feed.instrument.tickSize > 0
-            ? Math.max(0, Math.round((ask - bid) / feed.instrument.tickSize))
+          minSourceTick > 0
+            ? Math.max(0, Math.round((ask - bid) / minSourceTick))
             : 0;
 
         feed.lastTrade = {
@@ -1050,9 +1209,10 @@ class MarketDataFeedHub extends EventEmitter {
         feed.lastBid = bid;
         feed.lastAsk = ask;
 
+        const minSourceTick = Math.pow(10, -decimals);
         const spreadPoints =
-          feed.instrument.tickSize > 0
-            ? Math.max(0, Math.round((ask - bid) / feed.instrument.tickSize))
+          minSourceTick > 0
+            ? Math.max(0, Math.round((ask - bid) / minSourceTick))
             : 0;
 
         feed.lastQuote = {
@@ -1092,29 +1252,272 @@ class MarketDataFeedHub extends EventEmitter {
   }
 
   /**
-   * Direct push ingestion for an authenticated Exness MT5/MT4 bridge (Execution Broker).
+   * Starts/resets an active DEMO Exness bridge session without fabricating ticks.
+   * Clears stale per-instrument Exness dedup/timestamp watermarks so reconnects succeed cleanly.
    */
-  public ingestExternalExnessTick(params: {
+  public activateExnessBridgeSession(sessionId: string, connectedAtMs = Date.now()): void {
+    this.exnessDemoSessionId = sessionId;
+    this.exnessDemoHeartbeatAtMs = connectedAtMs;
+    this.gatewayConnected = true;
+    for (const feed of this.feeds.values()) {
+      feed.exnessBridgeActive = false;
+      feed.exnessSessionId = sessionId;
+      feed.exnessHeartbeatAtMs = connectedAtMs;
+      feed.lastExnessSourceTsMs = null;
+      feed.recentExnessTickKeys.clear();
+      feed.recentExnessTickKeyQueue.length = 0;
+      feed.recentExnessTickIds.clear();
+      feed.recentExnessTickIdQueue.length = 0;
+    }
+    this.evaluateStaleStates();
+  }
+
+  /**
+   * Safely cleans up all active Exness DEMO bridge session state on disconnect/timeout.
+   */
+  public deactivateExnessBridge(): void {
+    const prevConnected = this.gatewayConnected;
+    this.gatewayConnected = false;
+    this.exnessDemoSessionId = null;
+    this.exnessDemoHeartbeatAtMs = null;
+    for (const feed of this.feeds.values()) {
+      feed.exnessBridgeActive = false;
+      feed.exnessSessionId = null;
+      feed.exnessHeartbeatAtMs = null;
+      feed.lastExnessSourceTsMs = null;
+      feed.recentExnessTickKeys.clear();
+      feed.recentExnessTickKeyQueue.length = 0;
+      feed.recentExnessTickIds.clear();
+      feed.recentExnessTickIdQueue.length = 0;
+    }
+    if (prevConnected) {
+      this.emit('gatewayStatus', { connected: false, serverTimeMs: Date.now() });
+    }
+    this.evaluateStaleStates();
+  }
+
+  /**
+   * Records an independent Exness DEMO bridge heartbeat.
+   * NEVER updates genuine tick timestamps, quotes, candles, or feed FRESHness.
+   */
+  public recordExnessHeartbeat(
+    timestampMs: number,
+    sessionId: string,
+    mt5Connected = true
+  ): void {
+    if (!Number.isFinite(timestampMs) || timestampMs <= 0) return;
+    if (!mt5Connected) {
+      // Bridge is reachable but reports MT5 terminal disconnected: deactivate affected DEMO feeds cleanly
+      const prevConnected = this.gatewayConnected;
+      this.exnessDemoHeartbeatAtMs = null;
+      for (const feed of this.feeds.values()) {
+        if (feed.exnessSessionId === sessionId || feed.exnessBridgeActive) {
+          feed.exnessBridgeActive = false;
+          feed.exnessHeartbeatAtMs = null;
+          feed.lastExnessSourceTsMs = null;
+          feed.recentExnessTickKeys.clear();
+          feed.recentExnessTickKeyQueue.length = 0;
+          feed.recentExnessTickIds.clear();
+          feed.recentExnessTickIdQueue.length = 0;
+        }
+      }
+      this.gatewayConnected = Array.from(this.feeds.values()).some((f) => f.exnessBridgeActive);
+      if (prevConnected && !this.gatewayConnected) {
+        this.emit('gatewayStatus', { connected: false, serverTimeMs: Date.now() });
+      }
+      this.evaluateStaleStates();
+      return;
+    }
+    this.exnessDemoHeartbeatAtMs = timestampMs;
+    this.exnessDemoSessionId = sessionId;
+    for (const feed of this.feeds.values()) {
+      if (feed.exnessSessionId === sessionId || feed.exnessBridgeActive) {
+        feed.exnessHeartbeatAtMs = timestampMs;
+      }
+    }
+    this.evaluateStaleStates();
+  }
+
+  public getExnessDemoHeartbeatMs(): number | null {
+    return this.exnessDemoHeartbeatAtMs;
+  }
+
+  /**
+   * Detailed push ingestion for an authenticated Exness MT5/MT4 DEMO bridge.
+   * Enforces strict price, symbol, timestamp, future-skew, out-of-order, duplicate,
+   * environment, and session validation before touching any chart/feed state.
+   */
+  public ingestExternalExnessTickDetailed(params: {
     instrumentId: string;
+    brokerSymbol?: string;
+    environment?: 'DEMO' | 'REAL';
+    sessionId?: string;
+    requireActiveSession?: boolean;
     bid: number;
     ask: number;
     sourceTimestampMs?: number;
-    tradeQty?: number;
-  }): MarketTick | null {
+    tradePrice?: number | null;
+    tradeQty?: number | null;
+    brokerTickVolume?: number | null;
+    tickId?: string | number | null;
+  }): { ok: true; tick: MarketTick } | { ok: false; reason: ExnessTickRejectionReason; error: string } {
+    if (params.environment === 'REAL') {
+      return {
+        ok: false,
+        reason: 'REAL_DISABLED',
+        error: 'REAL Exness tick ingestion is disabled while REAL environment is locked.',
+      };
+    }
+
     const feed = this.feeds.get(params.instrumentId);
-    if (!feed) return null;
+    if (!feed) {
+      return {
+        ok: false,
+        reason: 'UNKNOWN_INSTRUMENT',
+        error: `Instrument ${params.instrumentId} is not registered.`,
+      };
+    }
+
+    if (params.requireActiveSession) {
+      if (!this.exnessDemoSessionId || !params.sessionId || params.sessionId !== this.exnessDemoSessionId) {
+        feed.rejectedInvalid += 1;
+        return {
+          ok: false,
+          reason: 'INACTIVE_SESSION',
+          error: 'Tick rejected: no matching active DEMO bridge session.',
+        };
+      }
+    }
+
+    const configuredBrokerSym = (feed.instrument.brokerSymbol || '').trim();
+    if (!configuredBrokerSym || configuredBrokerSym.toUpperCase() === 'UNCONFIRMED') {
+      feed.rejectedInvalid += 1;
+      return {
+        ok: false,
+        reason: 'UNREGISTERED_BROKER_SYMBOL',
+        error: `Instrument ${params.instrumentId} has no confirmed broker symbol mapping.`,
+      };
+    }
+
+    if (typeof params.brokerSymbol === 'string' && params.brokerSymbol.trim()) {
+      if (params.brokerSymbol.trim().toUpperCase() !== configuredBrokerSym.toUpperCase()) {
+        feed.rejectedInvalid += 1;
+        return {
+          ok: false,
+          reason: 'SYMBOL_MISMATCH',
+          error: `Broker symbol mismatch: expected ${configuredBrokerSym}, got ${params.brokerSymbol.trim()}.`,
+        };
+      }
+    }
+
+    if (
+      typeof params.bid !== 'number' ||
+      typeof params.ask !== 'number' ||
+      !Number.isFinite(params.bid) ||
+      !Number.isFinite(params.ask) ||
+      params.bid <= 0 ||
+      params.ask <= 0
+    ) {
+      feed.rejectedInvalid += 1;
+      return {
+        ok: false,
+        reason: 'INVALID_PRICE',
+        error: 'bid and ask must be finite positive numbers.',
+      };
+    }
+
+    if (params.ask < params.bid) {
+      feed.rejectedInvalid += 1;
+      return {
+        ok: false,
+        reason: 'INVERTED_QUOTE',
+        error: 'ask price cannot be lower than bid price.',
+      };
+    }
 
     const nowMs = Date.now();
     const srcMs = params.sourceTimestampMs ?? null;
-    if (srcMs === null || !Number.isFinite(srcMs) || srcMs <= 0) {
+    if (srcMs === null || typeof srcMs !== 'number' || !Number.isFinite(srcMs) || srcMs <= 0) {
       feed.rejectedInvalid += 1;
-      return null;
+      return {
+        ok: false,
+        reason: 'INVALID_TIMESTAMP',
+        error: 'Valid positive UTC Unix epoch millisecond sourceTimestampMs is required.',
+      };
+    }
+
+    if (srcMs > nowMs + EXNESS_FUTURE_TIMESTAMP_TOLERANCE_MS) {
+      feed.rejectedInvalid += 1;
+      return {
+        ok: false,
+        reason: 'FUTURE_TIMESTAMP',
+        error: `sourceTimestampMs exceeds allowed future skew tolerance (${EXNESS_FUTURE_TIMESTAMP_TOLERANCE_MS}ms).`,
+      };
+    }
+
+    const maxTickAgeMs = getExnessMaxTickAgeMs();
+    if (nowMs - srcMs > maxTickAgeMs) {
+      feed.rejectedInvalid += 1;
+      return {
+        ok: false,
+        reason: 'STALE_TICK_AGE',
+        error: `Tick rejected: sourceTimestampMs exceeds maximum acceptable age (${maxTickAgeMs}ms).`,
+      };
+    }
+
+    // Per-instrument out-of-order & duplicate protection (never affects other instruments)
+    if (feed.lastExnessSourceTsMs !== null && srcMs < feed.lastExnessSourceTsMs) {
+      feed.rejectedOutOfOrder += 1;
+      return {
+        ok: false,
+        reason: 'OUT_OF_ORDER',
+        error: 'Tick rejected: out-of-order sourceTimestampMs for this instrument.',
+      };
+    }
+
+    const normalizedTickId =
+      params.tickId !== null && params.tickId !== undefined && String(params.tickId).trim()
+        ? String(params.tickId).trim()
+        : null;
+    if (normalizedTickId && feed.recentExnessTickIds.has(normalizedTickId)) {
+      feed.rejectedDuplicates += 1;
+      return {
+        ok: false,
+        reason: 'DUPLICATE',
+        error: 'Tick rejected: duplicate tickId detected in bounded session replay cache.',
+      };
     }
 
     const decimals = PRICE_SEEDS[feed.instrument.requestedLabel]?.decimals ?? 2;
     const bid = roundTo(params.bid, decimals);
     const ask = roundTo(params.ask, decimals);
     const mid = roundTo((bid + ask) / 2, decimals);
+    const hasGenuineTrade =
+      typeof params.tradePrice === 'number' &&
+      Number.isFinite(params.tradePrice) &&
+      params.tradePrice > 0 &&
+      typeof params.tradeQty === 'number' &&
+      Number.isFinite(params.tradeQty) &&
+      params.tradeQty > 0;
+    const tradeQty = hasGenuineTrade ? params.tradeQty! : 0;
+    const reliableBrokerTickVol =
+      typeof params.brokerTickVolume === 'number' &&
+      Number.isFinite(params.brokerTickVolume) &&
+      params.brokerTickVolume >= 0
+        ? params.brokerTickVolume
+        : null;
+
+    const dedupKey = `EXNESS|${srcMs}|${bid}|${ask}|${hasGenuineTrade ? params.tradePrice : ''}|${reliableBrokerTickVol ?? ''}`;
+    if (feed.recentExnessTickKeys.has(dedupKey)) {
+      feed.rejectedDuplicates += 1;
+      return {
+        ok: false,
+        reason: 'DUPLICATE',
+        error: 'Tick rejected: duplicate timestamp/quote payload detected in bounded session replay cache.',
+      };
+    }
+
+    // All validations passed — now safely update per-instrument runtime & state
     const spreadPoints =
       feed.instrument.tickSize > 0
         ? Math.max(0, Math.round((ask - bid) / feed.instrument.tickSize))
@@ -1122,9 +1525,20 @@ class MarketDataFeedHub extends EventEmitter {
 
     this.gatewayConnected = true;
     feed.exnessBridgeActive = true;
+    if (params.sessionId) {
+      feed.exnessSessionId = params.sessionId;
+    }
+    if (feed.exnessHeartbeatAtMs === null) {
+      feed.exnessHeartbeatAtMs = nowMs;
+    }
+    feed.lastExnessSourceTsMs = srcMs;
+    rememberBounded(feed.recentExnessTickKeys, feed.recentExnessTickKeyQueue, dedupKey, EXNESS_REPLAY_CACHE_LIMIT);
+    if (normalizedTickId) {
+      rememberBounded(feed.recentExnessTickIds, feed.recentExnessTickIdQueue, normalizedTickId, EXNESS_REPLAY_CACHE_LIMIT);
+    }
+    feed.lastAcceptedSourceTsMs = srcMs;
     feed.lastBid = bid;
     feed.lastAsk = ask;
-    feed.lastAcceptedSourceTsMs = srcMs;
 
     const srcName = `Exness Demo Bridge (${feed.instrument.brokerSymbol})`;
     feed.lastQuote = {
@@ -1140,7 +1554,14 @@ class MarketDataFeedHub extends EventEmitter {
       eventType: 'EXNESS_BRIDGE',
     };
 
-    return this.recordAndBroadcastTick(feed, {
+    const volumeBasis =
+      reliableBrokerTickVol !== null
+        ? 'Broker Tick Volume (Exness Demo Bridge)'
+        : hasGenuineTrade
+          ? 'Broker Trade Volume (Exness Demo Bridge)'
+          : 'Quote Update Only (Volume Unavailable — Exness Demo Bridge)';
+
+    const tick = this.recordAndBroadcastTick(feed, {
       providerType: 'EXNESS_BRIDGE',
       eventType: 'EXNESS_BRIDGE',
       sourceSymbol: feed.instrument.brokerSymbol,
@@ -1151,12 +1572,39 @@ class MarketDataFeedHub extends EventEmitter {
       serverTimeMs: nowMs,
       bid,
       ask,
-      mid,
+      mid: hasGenuineTrade ? roundTo(params.tradePrice!, decimals) : mid,
       spreadPoints,
-      tradeQty: params.tradeQty ?? 0,
-      volumeBasis: 'Broker Tick Volume (Exness Demo Bridge)',
+      tradeQty,
+      brokerTickVolume: reliableBrokerTickVol,
+      quoteOnly: !hasGenuineTrade && reliableBrokerTickVol === null,
+      isGenuineTrade: hasGenuineTrade,
+      volumeBasis,
       tradeable: true,
+      tickId: normalizedTickId ?? undefined,
     });
+
+    return { ok: true, tick };
+  }
+
+  /**
+   * Backward-compatible wrapper returning MarketTick | null.
+   */
+  public ingestExternalExnessTick(params: {
+    instrumentId: string;
+    brokerSymbol?: string;
+    environment?: 'DEMO' | 'REAL';
+    sessionId?: string;
+    requireActiveSession?: boolean;
+    bid: number;
+    ask: number;
+    sourceTimestampMs?: number;
+    tradePrice?: number | null;
+    tradeQty?: number | null;
+    brokerTickVolume?: number | null;
+    tickId?: string | number | null;
+  }): MarketTick | null {
+    const res = this.ingestExternalExnessTickDetailed(params);
+    return res.ok ? res.tick : null;
   }
 
   private recordAndBroadcastTick(
@@ -1192,6 +1640,8 @@ class MarketDataFeedHub extends EventEmitter {
         tradeQty: data.tradeQty,
         sourceTimestampMs: data.sourceTimestampMs,
         barSource,
+        brokerTickVolume: data.brokerTickVolume ?? null,
+        isGenuineTrade: data.isGenuineTrade ?? false,
       });
 
       if (agg.finalizedBar) {
@@ -1253,7 +1703,7 @@ class MarketDataFeedHub extends EventEmitter {
       feed.quoteTimestamps60s.push(tick.serverTimeMs);
     }
 
-    if (tick.eventType === 'TRADE' || tick.eventType === 'EXNESS_BRIDGE') {
+    if (tick.eventType === 'TRADE' || (tick.eventType === 'EXNESS_BRIDGE' && tick.isGenuineTrade)) {
       feed.totalTradeEvents += 1;
       feed.tradeTimestamps60s.push(tick.serverTimeMs);
     }
@@ -1430,6 +1880,10 @@ class MarketDataFeedHub extends EventEmitter {
   }
 
   private getHeartbeatAtMs(feed: InstrumentFeedRuntime): number | null {
+    if (feed.exnessBridgeActive) {
+      // Strictly independent of OANDA and Binance heartbeats
+      return feed.exnessHeartbeatAtMs ?? this.exnessDemoHeartbeatAtMs;
+    }
     if (this.shouldUseOandaForFeed(feed)) {
       return oandaClient.getStatusSummary().lastHeartbeatAtMs;
     }
@@ -1437,10 +1891,32 @@ class MarketDataFeedHub extends EventEmitter {
   }
 
   public computeInstrumentStatus(feed: InstrumentFeedRuntime): FeedStatus {
-    if (!this.chartObservationEnabled) return 'DISCONNECTED';
     if (feed.instrument.status !== 'Active' || !isChecklistComplete(feed.instrument)) {
       return 'DISCONNECTED';
     }
+
+    const nowMs = Date.now();
+    const freshMs = getFreshThresholdMs();
+    const delayedMs = getDelayedThresholdMs();
+    const timeoutMs = getHeartbeatTimeoutMs();
+
+    // Independent Exness MT5 bridge feed health evaluation (never depends on Binance/OANDA)
+    if (feed.exnessBridgeActive) {
+      const hb = feed.exnessHeartbeatAtMs ?? this.exnessDemoHeartbeatAtMs;
+      if (hb === null || nowMs - hb > timeoutMs) {
+        return 'DISCONNECTED';
+      }
+      // Heartbeat alone NEVER makes feed FRESH — genuine tick age decides health
+      if (feed.lastExnessSourceTsMs === null) {
+        return 'DELAYED';
+      }
+      const genuineAgeMs = Math.max(0, nowMs - feed.lastExnessSourceTsMs);
+      if (genuineAgeMs > delayedMs) return 'STALE';
+      if (genuineAgeMs > freshMs) return 'DELAYED';
+      return 'FRESH';
+    }
+
+    if (!this.chartObservationEnabled) return 'DISCONNECTED';
 
     const useOanda = this.shouldUseOandaForFeed(feed);
     if (useOanda) {
@@ -1451,7 +1927,7 @@ class MarketDataFeedHub extends EventEmitter {
       if (!oStatus.authenticated || !oStatus.streamConnected) {
         return 'DISCONNECTED';
       }
-    } else if (!feed.exnessBridgeActive && !this.binanceConnected) {
+    } else if (!this.binanceConnected) {
       return 'DISCONNECTED';
     }
 
@@ -1459,18 +1935,12 @@ class MarketDataFeedHub extends EventEmitter {
       return 'DELAYED';
     }
 
-    const nowMs = Date.now();
-    const freshMs = getFreshThresholdMs();
-    const delayedMs = getDelayedThresholdMs();
-    const timeoutMs = getHeartbeatTimeoutMs();
-
     const heartbeatAt = this.getHeartbeatAtMs(feed);
     if (heartbeatAt !== null && nowMs - heartbeatAt > timeoutMs) {
       return 'DISCONNECTED';
     }
 
-    // Measure genuine source event age (TRADE / OANDA_PRICE / EXNESS_BRIDGE).
-    // If only quote updates arrived and no genuine trade with timestamp arrived yet, evaluate quote age vs timeout.
+    // Measure genuine source event age (TRADE / OANDA_PRICE).
     const genuineAgeMs =
       feed.lastSourceTimestampMs !== null ? Math.max(0, nowMs - feed.lastSourceTimestampMs) : null;
     const quoteAgeMs =
@@ -1489,6 +1959,22 @@ class MarketDataFeedHub extends EventEmitter {
   }
 
   private describeStatusReason(feed: InstrumentFeedRuntime, status: FeedStatus, nowMs: number): string {
+    if (feed.exnessBridgeActive) {
+      const hb = feed.exnessHeartbeatAtMs ?? this.exnessDemoHeartbeatAtMs;
+      if (status === 'DISCONNECTED') {
+        return hb === null
+          ? 'Exness DEMO bridge heartbeat missing or MT5 terminal disconnected'
+          : `Exness DEMO bridge heartbeat timed out (> ${getHeartbeatTimeoutMs() / 1000}s)`;
+      }
+      if (feed.lastExnessSourceTsMs === null) {
+        return 'Exness DEMO bridge connected; awaiting first genuine timestamped tick';
+      }
+      const ageMs = Math.max(0, nowMs - feed.lastExnessSourceTsMs);
+      if (status === 'FRESH') return `Genuine Exness tick age ${ageMs}ms (<= ${getFreshThresholdMs()}ms)`;
+      if (status === 'DELAYED') return `Genuine Exness tick age ${ageMs}ms (> ${getFreshThresholdMs()}ms threshold)`;
+      return `Genuine Exness tick age ${Math.round(ageMs / 100) / 10}s (> ${getDelayedThresholdMs() / 1000}s stale threshold)`;
+    }
+
     const useOanda = this.shouldUseOandaForFeed(feed);
     const oStatus = oandaClient.getStatusSummary();
     if (status === 'DISCONNECTED') {
@@ -1772,7 +2258,7 @@ class MarketDataFeedHub extends EventEmitter {
             ? `${mapping.proxyDisplayLabel} · PROXY DATA — NOT BROKER DATA`
             : 'Unmapped Instrument';
 
-    const exnessConnected = Boolean(feed?.exnessBridgeActive || this.gatewayConnected);
+    const exnessConnected = Boolean(feed?.exnessBridgeActive);
     const executionBrokerLabel = exnessConnected
       ? `Exness Demo Bridge: CONNECTED (${instrument.brokerSymbol})`
       : `EXNESS BRIDGE: DISCONNECTED (${instrument.brokerSymbol} unverified)`;
@@ -1788,16 +2274,27 @@ class MarketDataFeedHub extends EventEmitter {
     const heartbeatAtMs = feed ? this.getHeartbeatAtMs(feed) : this.binanceLastHeartbeatMs;
     const heartbeatAgeMs = heartbeatAtMs !== null ? Math.max(0, nowMs - heartbeatAtMs) : null;
 
+    const latestExnessTick = providerType === 'EXNESS_BRIDGE' ? feed?.lastTick : null;
+    const exnessHasBrokerTickVol =
+      latestExnessTick?.brokerTickVolume !== null && latestExnessTick?.brokerTickVolume !== undefined;
     const volumeSourceType: VolumeSourceType =
-      providerType === 'OANDA_V20' || providerType === 'EXNESS_BRIDGE'
+      providerType === 'OANDA_V20'
         ? 'BROKER_TICK_VOLUME'
-        : mapping
-          ? 'EXCHANGE_TRADE_VOLUME'
-          : 'UNAVAILABLE';
+        : providerType === 'EXNESS_BRIDGE'
+          ? exnessHasBrokerTickVol
+            ? 'BROKER_TICK_VOLUME'
+            : latestExnessTick?.isGenuineTrade
+              ? 'EXCHANGE_TRADE_VOLUME'
+              : 'UNAVAILABLE'
+          : mapping
+            ? 'EXCHANGE_TRADE_VOLUME'
+            : 'UNAVAILABLE';
 
     const volumeAvailable =
       volumeSourceType === 'EXCHANGE_TRADE_VOLUME'
-        ? Boolean(feed?.lastTrade || (feed?.barsByTf.get(timeframe)?.length ?? 0) > 0)
+        ? providerType === 'EXNESS_BRIDGE'
+          ? Boolean(latestExnessTick?.isGenuineTrade)
+          : Boolean(feed?.lastTrade || (feed?.barsByTf.get(timeframe)?.length ?? 0) > 0)
         : volumeSourceType === 'BROKER_TICK_VOLUME';
 
     return {
@@ -1809,7 +2306,12 @@ class MarketDataFeedHub extends EventEmitter {
       chartReferenceLabel,
       executionBrokerLabel,
       exnessBridgeConnected: exnessConnected,
-      upstreamConnected: useOanda ? oStatus.streamConnected : this.binanceConnected,
+      upstreamConnected:
+        providerType === 'EXNESS_BRIDGE'
+          ? Boolean(heartbeatAtMs !== null && nowMs - heartbeatAtMs <= getHeartbeatTimeoutMs())
+          : useOanda
+            ? oStatus.streamConnected
+            : this.binanceConnected,
       oandaStatus: oStatus,
       oandaInstrumentEligible: oandaEligible,
       oandaSymbol,

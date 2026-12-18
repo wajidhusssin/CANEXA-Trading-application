@@ -1,66 +1,76 @@
 import React from 'react';
-import { Lock } from 'lucide-react';
-import type { AppStateSnapshot } from '../types/cabnexa';
+import { Plug } from 'lucide-react';
+import type {
+  AppStateSnapshot,
+  EnvironmentControlStatus,
+  NavSection,
+  RealOpeningReadinessResult,
+} from '../types/cabnexa';
 import { formatNyDateTime, formatUtcHms } from '../utils/timezone';
+import { EnvironmentControlsPanel } from './EnvironmentControlsPanel';
 
 interface AdminRoadmapViewProps {
   state: AppStateSnapshot;
+  onNavigate?: (section: NavSection) => void;
+  onToggleDemoStatus: (status: EnvironmentControlStatus) => Promise<void>;
+  onCheckRealReadiness: (ownerIdentity?: string) => Promise<RealOpeningReadinessResult | null>;
+  onOpenReal: (payload: {
+    ownerConfirmed: boolean;
+    realMoneyAcknowledged: boolean;
+    ownerIdentity: string;
+  }) => Promise<{ ok: boolean; error?: string; readiness?: RealOpeningReadinessResult }>;
+  onLockReal: (reason?: string) => Promise<void>;
+  onSetRealTradingAuth: (payload: {
+    authorized: boolean;
+    ownerConfirmed?: boolean;
+    tradingAuthAcknowledged?: boolean;
+    ownerIdentity?: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
 }
 
-export const AdminRoadmapView: React.FC<AdminRoadmapViewProps> = ({ state }) => {
-  const { account, roadmap, auditLogs } = state;
+export const AdminRoadmapView: React.FC<AdminRoadmapViewProps> = ({
+  state,
+  onNavigate,
+  onToggleDemoStatus,
+  onCheckRealReadiness,
+  onOpenReal,
+  onLockReal,
+  onSetRealTradingAuth,
+}) => {
+  const { roadmap, auditLogs } = state;
 
   return (
     <div className="space-y-6">
-      <div className="pb-4 border-b border-slate-200 dark:border-slate-800">
-        <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
-          Admin Panel, Phase-by-Phase Roadmap & Audit Log
-        </h1>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-          System configuration, demo/real environment isolation, PRD Phase 0–14 rollout status, and immutable action history.
-        </p>
-      </div>
-
-      {/* Environment Isolation & System Health */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-        <div className="p-4 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-1.5">
-          <div className="text-slate-500">Active Operating Mode</div>
-          <div className="text-sm font-semibold text-slate-900 dark:text-white font-mono">
-            {account.environment} ONLY (PRIVATE OWNER)
-          </div>
-          <div className="text-slate-500">
-            Demo credentials and records isolated from real-account execution.
-          </div>
+      <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h1 className="text-xl font-semibold text-slate-900 dark:text-white">
+            Owner Console, Environment Locks & Audit Log
+          </h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Independent DEMO/REAL Open & Lock controls, REAL readiness verification, Phase 0–14 rollout status, and immutable action history.
+          </p>
         </div>
-
-        <div className="p-4 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-1.5">
-          <div className="text-slate-500">Real-Account Activation Gate</div>
-          <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-white font-mono">
-            <Lock className="w-3.5 h-3.5" />
-            <span>DISABLED UNTIL PHASE 14</span>
-          </div>
-          <div className="text-slate-500">
-            Requires separate security, compliance, and risk verification.
-          </div>
-        </div>
-
-        <div className="p-4 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-1.5">
-          <div className="text-slate-500">Service & Bridge Health</div>
-          <div
-            className={`text-sm font-semibold font-mono ${
-              account.exnessBridgeConnected
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : 'text-red-600 dark:text-red-400'
-            }`}
+        {onNavigate && (
+          <button
+            type="button"
+            onClick={() => onNavigate('broker-connections')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap"
           >
-            EXNESS BRIDGE: {account.exnessBridgeStatus}
-          </div>
-          <div className="text-slate-500 font-mono">
-            API · Store: Online · Observation: {account.gatewayStatus} · Sync:{' '}
-            {formatNyDateTime(account.lastSyncAt)} ({formatUtcHms(account.lastSyncAt, true)})
-          </div>
-        </div>
+            <Plug className="w-3.5 h-3.5 text-emerald-500" />
+            <span>Open Broker Connections</span>
+          </button>
+        )}
       </div>
+
+      {/* Unified Owner Console Environment Controls */}
+      <EnvironmentControlsPanel
+        state={state}
+        onToggleDemoStatus={onToggleDemoStatus}
+        onCheckRealReadiness={onCheckRealReadiness}
+        onOpenReal={onOpenReal}
+        onLockReal={onLockReal}
+        onSetRealTradingAuth={onSetRealTradingAuth}
+      />
 
       {/* Development Roadmap Phases 0-14 */}
       <section className="p-5 rounded-lg bg-white dark:bg-[#111827] border border-slate-200 dark:border-slate-800 space-y-3">

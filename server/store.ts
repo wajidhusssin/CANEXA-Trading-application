@@ -14,7 +14,9 @@ import type {
 import { formatNyDateTime } from '../src/utils/timezone.ts';
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
-const STATE_FILE = path.join(DATA_DIR, 'cabnexa_state.json');
+const STATE_FILE = process.env.CABNEXA_STATE_FILE
+  ? path.resolve(process.env.CABNEXA_STATE_FILE)
+  : path.join(DATA_DIR, 'cabnexa_state.json');
 
 export function createInitialState(): AppStateSnapshot {
   const now = new Date().toISOString();
@@ -921,6 +923,30 @@ export function loadState(): AppStateSnapshot {
     if (typeof parsed.account.chartObservationActive !== 'boolean') {
       parsed.account.chartObservationActive = true;
     }
+    if (!parsed.environmentControls) {
+      const nowIso = new Date().toISOString();
+      parsed.environmentControls = {
+        demoStatus: 'OPEN',
+        realStatus: 'LOCKED',
+        realTradingAuthorized: false,
+        realBrokerConnected: false,
+        realBrokerStatus: 'DISCONNECTED',
+        realMaskedAccountId: 'EXN-REAL-••••9012',
+        realBalance: 50000.0,
+        realEquity: 50000.0,
+        realFreeMargin: 50000.0,
+        realOpenPositionsCount: 0,
+        realAggregateRiskPct: 0.0,
+        lastReconciliationAt: nowIso,
+        lockedAt: nowIso,
+        lockReason: 'Initial setup security baseline: REAL starts strictly LOCKED.',
+      };
+    }
+    // Synchronize realModeEnabled strictly with open + authorized REAL status
+    parsed.account.realModeEnabled = Boolean(
+      parsed.environmentControls.realStatus === 'OPEN' &&
+        parsed.environmentControls.realTradingAuthorized
+    );
     // Never leave stale connected=true if Exness bridge is disconnected
     if (!parsed.account.exnessBridgeConnected) {
       parsed.account.connected = false;

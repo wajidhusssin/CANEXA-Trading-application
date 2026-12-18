@@ -4,10 +4,12 @@ import type {
   AppStateSnapshot,
   CabNotification,
   CapitalEvent,
+  EnvironmentControlStatus,
   InstrumentSpec,
   KnowledgeItem,
   NavSection,
   NotificationSettingsState,
+  RealOpeningReadinessResult,
   RiskSettings,
   ValidationChecklist,
 } from './types/cabnexa';
@@ -25,6 +27,7 @@ import {
   MarketIntelligenceView,
 } from './components/IntelligenceAndLearningView';
 import { AdminRoadmapView } from './components/AdminRoadmapView';
+import { BrokerConnectionsView } from './components/BrokerConnectionsView';
 
 function playNotificationSound(kind: 'CAB' | 'EXEC' | 'ALERT', muted: boolean) {
   if (muted) return;
@@ -174,7 +177,7 @@ export default function App() {
       try {
         ws = new WebSocket(wsUrl);
         ws.onopen = () => {
-          ws?.send(JSON.stringify({ type: 'subscribe', instrumentId: 'inst-gold' }));
+          // Notifications are broadcast globally to all connected sockets; no instrument tick subscription needed here.
         };
         ws.onmessage = (event) => {
           try {
@@ -492,6 +495,105 @@ export default function App() {
     }
   };
 
+  const handleToggleDemoStatus = async (status: EnvironmentControlStatus) => {
+    try {
+      await postJson('/api/environment/demo', { status });
+      await fetchState();
+      showNotice(
+        'info',
+        `DEMO environment set to ${status}. REAL environment status remains unchanged.`
+      );
+    } catch (e) {
+      showNotice('error', e instanceof Error ? e.message : 'Failed to toggle DEMO status.');
+    }
+  };
+
+  const handleCheckRealReadiness = async (
+    ownerIdentity?: string
+  ): Promise<RealOpeningReadinessResult | null> => {
+    try {
+      const res = await fetch('/api/environment/real/readiness', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ownerConfirmed: true, ownerIdentity }),
+      });
+      const data = await res.json();
+      return (data.readiness as RealOpeningReadinessResult) ?? null;
+    } catch {
+      return null;
+    }
+  };
+
+  const handleOpenReal = async (payload: {
+    ownerConfirmed: boolean;
+    realMoneyAcknowledged: boolean;
+    ownerIdentity: string;
+  }): Promise<{ ok: boolean; error?: string; readiness?: RealOpeningReadinessResult }> => {
+    try {
+      const res = await fetch('/api/environment/real/open', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      await fetchState();
+      if (!res.ok || !data.ok) {
+        showNotice('error', data.error || 'REAL environment opening rejected.');
+        return { ok: false, error: data.error, readiness: data.readiness };
+      }
+      showNotice(
+        'info',
+        'REAL environment OPENED. Automated trading authorization remains DISABLED until separately authorized.'
+      );
+      return { ok: true, readiness: data.readiness };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : 'Network error opening REAL.' };
+    }
+  };
+
+  const handleLockReal = async (reason?: string) => {
+    try {
+      await postJson('/api/environment/real/lock', { reason });
+      await fetchState();
+      showNotice(
+        'info',
+        'REAL environment LOCKED. All new REAL entries blocked immediately; existing positions remain monitored.'
+      );
+    } catch (e) {
+      showNotice('error', e instanceof Error ? e.message : 'Failed to lock REAL environment.');
+    }
+  };
+
+  const handleSetRealTradingAuth = async (payload: {
+    authorized: boolean;
+    ownerConfirmed?: boolean;
+    tradingAuthAcknowledged?: boolean;
+    ownerIdentity?: string;
+  }): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const res = await fetch('/api/environment/real/authorize', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      await fetchState();
+      if (!res.ok || !data.ok) {
+        showNotice('error', data.error || 'REAL trading authorization rejected.');
+        return { ok: false, error: data.error };
+      }
+      showNotice(
+        'info',
+        payload.authorized
+          ? 'REAL trading authorization ENABLED.'
+          : 'REAL trading authorization DISABLED.'
+      );
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : 'Network error updating auth.' };
+    }
+  };
+
   if (loading || !state) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#0B0F17] text-slate-600 dark:text-slate-300 font-mono text-xs">
@@ -510,6 +612,8 @@ export default function App() {
       onChangeAccent={setAccent}
       account={state.account}
       autopilot={state.autopilot}
+      environmentControls={state.environmentControls}
+      onLockReal={handleLockReal}
       onToggleEmergencyStop={handleToggleEmergencyStop}
       notifications={notifications}
       notificationSettings={notificationSettings}
@@ -615,7 +719,25 @@ export default function App() {
         />
       )}
 
-      {activeSection === 'admin' && <AdminRoadmapView state={state} />}
+      {activeSection === 'broker-connections' && (
+        <BrokerConnectionsView
+          state={state}
+          onRefreshState={fetchState}
+          onNavigate={setActiveSection}
+        />
+      )}
+
+      {activeSection === 'admin' && (
+        <AdminRoadmapView
+          state={state}
+          onNavigate={setActiveSection}
+          onToggleDemoStatus={handleToggleDemoStatus}
+          onCheckRealReadiness={handleCheckRealReadiness}
+          onOpenReal={handleOpenReal}
+          onLockReal={handleLockReal}
+          onSetRealTradingAuth={handleSetRealTradingAuth}
+        />
+      )}
     </TerminalShell>
   );
 }

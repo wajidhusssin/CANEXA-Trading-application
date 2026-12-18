@@ -1,0 +1,6 @@
+{
+  "name": "CABNEXA",
+  "description": "Demo-first, owner-controlled CAB/VSA autonomous trading intelligence platform with OANDA-inspired volume charts, deterministic risk controls, daily market narratives, and source-traceable learning.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

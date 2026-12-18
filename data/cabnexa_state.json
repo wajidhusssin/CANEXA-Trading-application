@@ -1,0 +1,1372 @@
+{
+  "account": {
+    "environment": "DEMO",
+    "realModeEnabled": false,
+    "brokerName": "Exness (Demo Gateway)",
+    "platform": "MT5 Bridge (Pending Runtime Confirmation)",
+    "maskedAccountId": "EXN-DEMO-••••4821",
+    "currency": "USD",
+    "balance": 25000,
+    "equity": 25142.8,
+    "freeMargin": 24318.4,
+    "marginLevelPct": 3049.8,
+    "connected": true,
+    "gatewayStatus": "Healthy",
+    "lastSyncAt": "2026-12-18T11:56:27.761Z",
+    "dataFreshnessSec": 2
+  },
+  "autopilot": {
+    "scanningEnabled": true,
+    "newEntriesEnabled": true,
+    "positionManagementActive": true,
+    "emergencyStopLocked": false,
+    "lastScanAt": "2026-12-18T12:05:41.983Z"
+  },
+  "riskSettings": {
+    "perTradeRiskPct": 0.5,
+    "combinedOpenRiskMaxPct": 2,
+    "dailyLossLimitPct": 1.5,
+    "drawdownWarningPct": 4,
+    "drawdownPausePct": 6,
+    "maxSimultaneousPositions": 3,
+    "minMarginLevelPct": 500,
+    "capitalProtectionMode": false,
+    "capitalProtectionScaleFactor": 0.5,
+    "updatedAt": "2026-12-18T11:36:51.627Z",
+    "version": 1
+  },
+  "capitalEvents": [
+    {
+      "id": "CAP-001",
+      "environment": "DEMO",
+      "type": "ALLOCATION",
+      "amount": 25000,
+      "currency": "USD",
+      "effectiveDate": "2026-12-01",
+      "reference": "EXN-DEMO-INIT-25K",
+      "notes": "Initial Demo account starting capital allocation for Phase 1–6 verification.",
+      "reconciled": true,
+      "createdAt": "2026-12-01T08:00:00.000Z"
+    }
+  ],
+  "instruments": [
+    {
+      "id": "inst-gold",
+      "requestedLabel": "GOLD/USD",
+      "brokerSymbol": "XAUUSDm",
+      "assetClass": "Metals",
+      "status": "Active",
+      "contractSize": 100,
+      "minLot": 0.01,
+      "maxLot": 20,
+      "lotStep": 0.01,
+      "tickSize": 0.01,
+      "tickValueUsd": 1,
+      "profitCurrency": "USD",
+      "volumeBasis": "Tick Volume (Exness Demo Feed)",
+      "typicalSpreadPoints": 18,
+      "maxAllowedSpreadPoints": 35,
+      "sessions": "Sun 23:00 – Fri 21:55 UTC (Daily 22:00–23:00 break)",
+      "allowedTimeframes": [
+        "M5",
+        "M15",
+        "M30",
+        "H1"
+      ],
+      "checklist": {
+        "brokerSymbolVerified": true,
+        "contractSpecsKnown": true,
+        "sessionsAndSpreadsKnown": true,
+        "marketDataAndVolumeIdentified": true,
+        "strategyTimeframeConfigured": true,
+        "historicalDataAvailable": true
+      }
+    },
+    {
+      "id": "inst-eurusd",
+      "requestedLabel": "EUR/USD",
+      "brokerSymbol": "EURUSDm",
+      "assetClass": "Forex",
+      "status": "Active",
+      "contractSize": 100000,
+      "minLot": 0.01,
+      "maxLot": 50,
+      "lotStep": 0.01,
+      "tickSize": 0.00001,
+      "tickValueUsd": 1,
+      "profitCurrency": "USD",
+      "volumeBasis": "Tick Volume (Exness Demo Feed)",
+      "typicalSpreadPoints": 8,
+      "maxAllowedSpreadPoints": 18,
+      "sessions": "24/5 FX Session (London/NY priority)",
+      "allowedTimeframes": [
+        "M1",
+        "M3",
+        "M5",
+        "M15",
+        "M30",
+        "H1"
+      ],
+      "checklist": {
+        "brokerSymbolVerified": true,
+        "contractSpecsKnown": true,
+        "sessionsAndSpreadsKnown": true,
+        "marketDataAndVolumeIdentified": true,
+        "strategyTimeframeConfigured": true,
+        "historicalDataAvailable": true
+      }
+    },
+    {
+      "id": "inst-tecusd",
+      "requestedLabel": "TECUSD",
+      "brokerSymbol": "UNCONFIRMED",
+      "assetClass": "Unconfirmed",
+      "status": "Pending Validation",
+      "contractSize": 1,
+      "minLot": 0.1,
+      "maxLot": 10,
+      "lotStep": 0.1,
+      "tickSize": 0.1,
+      "tickValueUsd": 0.1,
+      "profitCurrency": "USD",
+      "volumeBasis": "Unverified Source",
+      "typicalSpreadPoints": 0,
+      "maxAllowedSpreadPoints": 25,
+      "sessions": "Unconfirmed",
+      "allowedTimeframes": [
+        "M15",
+        "H1"
+      ],
+      "checklist": {
+        "brokerSymbolVerified": true,
+        "contractSpecsKnown": false,
+        "sessionsAndSpreadsKnown": false,
+        "marketDataAndVolumeIdentified": false,
+        "strategyTimeframeConfigured": false,
+        "historicalDataAvailable": false
+      },
+      "validationNote": "PRD Open Item: Underlying index is not confirmed (do not assume Nasdaq-100). Blocked from scanning and trading until owner resolves broker symbol."
+    },
+    {
+      "id": "inst-btc",
+      "requestedLabel": "BitcoinUSD",
+      "brokerSymbol": "BTCUSDm",
+      "assetClass": "Crypto",
+      "status": "Active",
+      "contractSize": 1,
+      "minLot": 0.01,
+      "maxLot": 10,
+      "lotStep": 0.01,
+      "tickSize": 0.1,
+      "tickValueUsd": 0.1,
+      "profitCurrency": "USD",
+      "volumeBasis": "Tick Volume (Broker Crypto CFD)",
+      "typicalSpreadPoints": 180,
+      "maxAllowedSpreadPoints": 350,
+      "sessions": "24/7 Continuous",
+      "allowedTimeframes": [
+        "M5",
+        "M15",
+        "M30",
+        "H1"
+      ],
+      "checklist": {
+        "brokerSymbolVerified": true,
+        "contractSpecsKnown": true,
+        "sessionsAndSpreadsKnown": true,
+        "marketDataAndVolumeIdentified": true,
+        "strategyTimeframeConfigured": true,
+        "historicalDataAvailable": true
+      }
+    },
+    {
+      "id": "inst-eth",
+      "requestedLabel": "EthereumUSD",
+      "brokerSymbol": "ETHUSDm",
+      "assetClass": "Crypto",
+      "status": "Active",
+      "contractSize": 1,
+      "minLot": 0.01,
+      "maxLot": 25,
+      "lotStep": 0.01,
+      "tickSize": 0.01,
+      "tickValueUsd": 0.01,
+      "profitCurrency": "USD",
+      "volumeBasis": "Tick Volume (Broker Crypto CFD)",
+      "typicalSpreadPoints": 25,
+      "maxAllowedSpreadPoints": 60,
+      "sessions": "24/7 Continuous",
+      "allowedTimeframes": [
+        "M5",
+        "M15",
+        "M30",
+        "H1"
+      ],
+      "checklist": {
+        "brokerSymbolVerified": true,
+        "contractSpecsKnown": true,
+        "sessionsAndSpreadsKnown": true,
+        "marketDataAndVolumeIdentified": true,
+        "strategyTimeframeConfigured": true,
+        "historicalDataAvailable": true
+      }
+    }
+  ],
+  "strategyVersions": [
+    {
+      "version": "v1.0-demo-provisional",
+      "createdAt": "2026-12-18T00:00:00.000Z",
+      "status": "Active (Demo)",
+      "ownerApproved": true,
+      "notes": "Phase 0 Research Baseline: Captures verified CAB/VSA structural rules while explicitly marking unverified bearish symmetry, channel rules, and exit parameters as Provisional/Unresolved.",
+      "rules": [
+        {
+          "id": "CAB-CTX-01",
+          "title": "Selling Background Wave Assessment",
+          "category": "Context",
+          "direction": "Bullish",
+          "status": "Verified",
+          "sourceCitation": "Owner CAB/VSA Lesson Notes · Section 1",
+          "scope": "M5–H1 Validated Instruments",
+          "definition": "A bullish Climactic Action Bar (Selling Climax) requires an observable preceding downward price wave rather than isolated noise inside tight consolidation.",
+          "testCoverage": "Unit + Historical Visual Audit"
+        },
+        {
+          "id": "CAB-BAR-02",
+          "title": "Climactic Action Bar Spread & Close Structure",
+          "category": "CAB Detection",
+          "direction": "Bullish",
+          "status": "Provisional",
+          "sourceCitation": "Owner CAB/VSA Lesson Notes · Section 2 (Thresholds pending OOS test)",
+          "scope": "M5–H1",
+          "definition": "Bar spread >= 1.45x trailing 20-bar average spread on a selling candle with lower absorption wick; candidate is a sign of potential strength, never an automatic entry.",
+          "testCoverage": "Provisional threshold — Backtesting Phase 9"
+        },
+        {
+          "id": "CAB-VOL-03",
+          "title": "Unusually High Relative Volume Spike",
+          "category": "Volume",
+          "direction": "Both",
+          "status": "Provisional",
+          "sourceCitation": "Weis / VSA Principles · Tick Volume Basis",
+          "scope": "M1–H1 (Tick Volume)",
+          "definition": "Candidate volume >= 1.85x trailing 20-bar average volume. Must explicitly record whether source is Tick Volume or Exchange Volume.",
+          "testCoverage": "Sensitivity calibration pending"
+        },
+        {
+          "id": "CAB-TRG-04",
+          "title": "CAB High Trigger Line & Confirmation Close",
+          "category": "Trigger",
+          "direction": "Bullish",
+          "status": "Verified",
+          "sourceCitation": "PRD §9.2 Candidate Setup Workflow",
+          "scope": "M5–H1",
+          "definition": "Do not enter merely because CAB High is touched. Require confirmed candle close above CAB High trigger line with no invalidation close below CAB Low.",
+          "testCoverage": "Deterministic Gate Tested"
+        },
+        {
+          "id": "CAB-BEAR-05",
+          "title": "Bearish CAB Symmetry (Buying Climax)",
+          "category": "CAB Detection",
+          "direction": "Bearish",
+          "status": "Unresolved",
+          "sourceCitation": "PRD §9.1 Rulebook Caution",
+          "scope": "Unassigned",
+          "definition": "UNRESOLVED: Bearish symmetry must NOT be assumed from bullish examples. Requires owner-supplied lesson verification and backtest evidence before enabling.",
+          "testCoverage": "Blocked from live/demo auto-execution"
+        },
+        {
+          "id": "CAB-RSK-06",
+          "title": "Mandatory Stop Loss & 2% Portfolio Ceiling",
+          "category": "Risk",
+          "direction": "Both",
+          "status": "Verified",
+          "sourceCitation": "PRD §12.3 Hard Invariant",
+          "scope": "Global Portfolio",
+          "definition": "Every executed order must attach a protective Stop Loss below CAB Low. Combined open risk across all active demo positions must never exceed 2.0% of current broker equity.",
+          "testCoverage": "Enforced in Risk Engine"
+        },
+        {
+          "id": "CAB-EXIT-07",
+          "title": "Trailing Stop / Partial Exit / Channel Logic",
+          "category": "Exit",
+          "direction": "Both",
+          "status": "Unresolved",
+          "sourceCitation": "PRD §14 Position Management Constraint",
+          "scope": "Unassigned",
+          "definition": "UNRESOLVED: Do not invent trailing stops, break-even moves, or partial exits until researched, documented, and approved in Strategy Approval Centre.",
+          "testCoverage": "Disabled"
+        }
+      ]
+    }
+  ],
+  "positions": [
+    {
+      "id": "POS-DEMO-1041",
+      "environment": "DEMO",
+      "setupId": "CAB-XAUUSDm-M15-HIST-01",
+      "symbol": "GOLD/USD",
+      "direction": "LONG",
+      "lotSize": 0.12,
+      "entryPrice": 2634.8,
+      "currentPrice": 2641.2,
+      "stopLoss": 2624.5,
+      "takeProfit": 2655.4,
+      "openedAt": "2026-12-18T08:36:51.628Z",
+      "strategyVersion": "v1.0-demo-provisional",
+      "openRiskUsd": 125.76,
+      "openRiskPct": 0.5,
+      "grossPnlUsd": 76.8,
+      "spreadCostUsd": 2.16,
+      "commissionUsd": 0.84,
+      "swapUsd": 0,
+      "netPnlUsd": 73.8,
+      "status": "OPEN"
+    },
+    {
+      "id": "POS-DEMO-1038",
+      "environment": "DEMO",
+      "setupId": "CAB-EURUSDm-M15-HIST-02",
+      "symbol": "EUR/USD",
+      "direction": "LONG",
+      "lotSize": 0.35,
+      "entryPrice": 1.0492,
+      "currentPrice": 1.0518,
+      "stopLoss": 1.0457,
+      "takeProfit": 1.0562,
+      "openedAt": "2026-12-17T09:36:51.628Z",
+      "closedAt": "2026-12-17T17:36:51.628Z",
+      "strategyVersion": "v1.0-demo-provisional",
+      "openRiskUsd": 124.5,
+      "openRiskPct": 0.5,
+      "grossPnlUsd": 91,
+      "spreadCostUsd": 2.8,
+      "commissionUsd": 2.45,
+      "swapUsd": -1.15,
+      "netPnlUsd": 84.6,
+      "status": "CLOSED",
+      "exitReason": "Fixed Target Reached (Demo Verified)"
+    }
+  ],
+  "setups": [
+    {
+      "id": "CAB-XAUUSDm-M15-1797558300",
+      "environment": "DEMO",
+      "instrumentId": "inst-gold",
+      "symbol": "GOLD/USD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-18T01:45:00.000Z",
+      "cabTimestamp": 1797558300,
+      "cabHigh": 3696.37,
+      "cabLow": 3686.07,
+      "triggerLevel": 3696.37,
+      "proposedEntry": 3696.37,
+      "stopLoss": 3685.95,
+      "takeProfit": 3717.21,
+      "relativeVolumeRatio": 2.1,
+      "spreadRatio": 1.79,
+      "volumeBasis": "Exchange Trade Volume (PAXGUSDT Proxy)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 15,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 83
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Broker Health",
+          "passed": true,
+          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Instrument Spec & Symbol Validation",
+          "passed": true,
+          "detail": "XAUUSDm validated (Exchange Trade Volume (PAXGUSDT Proxy))"
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness",
+          "passed": true,
+          "detail": "Status: LIVE · Source: Exchange Trade Volume (PAXGUSDT Proxy) · 60s Ticks: 118"
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Invalidated: price closed below CAB Low (3685.95)"
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL & <= 2% Combined Open Risk",
+          "passed": true,
+          "detail": "Projected combined open risk: 0.967% (hard ceiling 2.0%)"
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 18 pts <= max 35 pts"
+        }
+      ],
+      "disposition": "INVALIDATED",
+      "explanation": "Setup blocked/rejected (GATE-TRIG-04). Mandatory deterministic gate or invalidation rule failed; score (83/100) is overridden.",
+      "nextReassessment": "Archived in Trade Journal for rule calibration",
+      "calculatedLotSize": 0.11,
+      "riskAmountUsd": 117.37,
+      "riskPctOfEquity": 0.467
+    },
+    {
+      "id": "CAB-XAUUSDm-M15-1797584400",
+      "environment": "DEMO",
+      "instrumentId": "inst-gold",
+      "symbol": "GOLD/USD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-18T09:00:00.000Z",
+      "cabTimestamp": 1797584400,
+      "cabHigh": 3645.78,
+      "cabLow": 3633.33,
+      "triggerLevel": 3645.78,
+      "proposedEntry": 3645.78,
+      "stopLoss": 3633.21,
+      "takeProfit": 3670.92,
+      "relativeVolumeRatio": 3.53,
+      "spreadRatio": 2.61,
+      "volumeBasis": "Exchange Trade Volume (PAXGUSDT Proxy)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 18,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 86
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Broker Health",
+          "passed": true,
+          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Instrument Spec & Symbol Validation",
+          "passed": true,
+          "detail": "XAUUSDm validated (Exchange Trade Volume (PAXGUSDT Proxy))"
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness",
+          "passed": true,
+          "detail": "Status: LIVE · Source: Exchange Trade Volume (PAXGUSDT Proxy) · 60s Ticks: 118"
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Awaiting confirmation close above 3645.78"
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL & <= 2% Combined Open Risk",
+          "passed": true,
+          "detail": "Projected combined open risk: 0.959% (hard ceiling 2.0%)"
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 18 pts <= max 35 pts"
+        }
+      ],
+      "disposition": "WATCHLIST",
+      "explanation": "CAB structure identified (3.53x rel. vol), placed on Watchlist awaiting verified trigger confirmation or score threshold (current 86/100).",
+      "nextReassessment": "Reassess on next M15 bar close above 3645.78",
+      "calculatedLotSize": 0.09,
+      "riskAmountUsd": 115.38,
+      "riskPctOfEquity": 0.459
+    },
+    {
+      "id": "CAB-EURUSDm-M15-1797580800",
+      "environment": "DEMO",
+      "instrumentId": "inst-eurusd",
+      "symbol": "EUR/USD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-18T08:00:00.000Z",
+      "cabTimestamp": 1797580800,
+      "cabHigh": 1.0735,
+      "cabLow": 1.0726,
+      "triggerLevel": 1.0735,
+      "proposedEntry": 1.0735,
+      "stopLoss": 1.07248,
+      "takeProfit": 1.07554,
+      "relativeVolumeRatio": 7.91,
+      "spreadRatio": 1.8,
+      "volumeBasis": "Exchange Trade Volume (EURUSDT Proxy)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 18,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 86
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Broker Health",
+          "passed": true,
+          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Instrument Spec & Symbol Validation",
+          "passed": true,
+          "detail": "EURUSDm validated (Exchange Trade Volume (EURUSDT Proxy))"
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness",
+          "passed": true,
+          "detail": "Status: LIVE · Source: Exchange Trade Volume (EURUSDT Proxy) · 60s Ticks: 56"
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Invalidated: price closed below CAB Low (1.07248)"
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL & <= 2% Combined Open Risk",
+          "passed": true,
+          "detail": "Projected combined open risk: 0.998% (hard ceiling 2.0%)"
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 8 pts <= max 18 pts"
+        }
+      ],
+      "disposition": "INVALIDATED",
+      "explanation": "Setup blocked/rejected (GATE-TRIG-04). Mandatory deterministic gate or invalidation rule failed; score (86/100) is overridden.",
+      "nextReassessment": "Archived in Trade Journal for rule calibration",
+      "calculatedLotSize": 1.07,
+      "riskAmountUsd": 125.19,
+      "riskPctOfEquity": 0.498
+    },
+    {
+      "id": "CAB-EURUSDm-M15-1797588000",
+      "environment": "DEMO",
+      "instrumentId": "inst-eurusd",
+      "symbol": "EUR/USD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-18T10:00:00.000Z",
+      "cabTimestamp": 1797588000,
+      "cabHigh": 1.0737,
+      "cabLow": 1.0725,
+      "triggerLevel": 1.0737,
+      "proposedEntry": 1.0737,
+      "stopLoss": 1.07238,
+      "takeProfit": 1.07634,
+      "relativeVolumeRatio": 2.82,
+      "spreadRatio": 1.85,
+      "volumeBasis": "Exchange Trade Volume (EURUSDT Proxy)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 18,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 86
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Broker Health",
+          "passed": true,
+          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Instrument Spec & Symbol Validation",
+          "passed": true,
+          "detail": "EURUSDm validated (Exchange Trade Volume (EURUSDT Proxy))"
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness",
+          "passed": true,
+          "detail": "Status: LIVE · Source: Exchange Trade Volume (EURUSDT Proxy) · 60s Ticks: 56"
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Awaiting confirmation close above 1.0737"
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL & <= 2% Combined Open Risk",
+          "passed": true,
+          "detail": "Projected combined open risk: 0.997% (hard ceiling 2.0%)"
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 8 pts <= max 18 pts"
+        }
+      ],
+      "disposition": "WATCHLIST",
+      "explanation": "CAB structure identified (2.82x rel. vol), placed on Watchlist awaiting verified trigger confirmation or score threshold (current 86/100).",
+      "nextReassessment": "Reassess on next M15 bar close above 1.0737",
+      "calculatedLotSize": 0.85,
+      "riskAmountUsd": 124.95,
+      "riskPctOfEquity": 0.497
+    },
+    {
+      "id": "CAB-BTCUSDm-M15-1797519600",
+      "environment": "DEMO",
+      "instrumentId": "inst-btc",
+      "symbol": "BitcoinUSD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-17T15:00:00.000Z",
+      "cabTimestamp": 1797519600,
+      "cabHigh": 46302.64,
+      "cabLow": 45583.38,
+      "triggerLevel": 46302.64,
+      "proposedEntry": 46302.64,
+      "stopLoss": 45582.18,
+      "takeProfit": 47743.56,
+      "relativeVolumeRatio": 1.86,
+      "spreadRatio": 3.06,
+      "volumeBasis": "Exchange Trade Volume (BTCUSDT)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 15,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 83
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Broker Health",
+          "passed": true,
+          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Instrument Spec & Symbol Validation",
+          "passed": true,
+          "detail": "BTCUSDm validated (Exchange Trade Volume (BTCUSDT))"
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness",
+          "passed": true,
+          "detail": "Status: LIVE · Source: Exchange Trade Volume (BTCUSDT) · 60s Ticks: 10912"
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Invalidated: price closed below CAB Low (45582.18)"
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL & <= 2% Combined Open Risk",
+          "passed": true,
+          "detail": "Projected combined open risk: 0.974% (hard ceiling 2.0%)"
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 180 pts <= max 350 pts"
+        }
+      ],
+      "disposition": "INVALIDATED",
+      "explanation": "Setup blocked/rejected (GATE-TRIG-04). Mandatory deterministic gate or invalidation rule failed; score (83/100) is overridden.",
+      "nextReassessment": "Archived in Trade Journal for rule calibration",
+      "calculatedLotSize": 0.16,
+      "riskAmountUsd": 119.28,
+      "riskPctOfEquity": 0.474
+    },
+    {
+      "id": "CAB-BTCUSDm-M15-1797550200",
+      "environment": "DEMO",
+      "instrumentId": "inst-btc",
+      "symbol": "BitcoinUSD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-17T23:30:00.000Z",
+      "cabTimestamp": 1797550200,
+      "cabHigh": 45244.37,
+      "cabLow": 44526.84,
+      "triggerLevel": 45244.37,
+      "proposedEntry": 45244.37,
+      "stopLoss": 44525.64,
+      "takeProfit": 46681.83,
+      "relativeVolumeRatio": 4.46,
+      "spreadRatio": 3.61,
+      "volumeBasis": "Exchange Trade Volume (BTCUSDT)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 18,
+        "triggerAndPrice": 14,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 91
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Broker Health",
+          "passed": true,
+          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Instrument Spec & Symbol Validation",
+          "passed": true,
+          "detail": "BTCUSDm validated (Exchange Trade Volume (BTCUSDT))"
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness",
+          "passed": true,
+          "detail": "Status: LIVE · Source: Exchange Trade Volume (BTCUSDT) · 60s Ticks: 10912"
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": true,
+          "detail": "Confirmed close above CAB High (45244.37)"
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL & <= 2% Combined Open Risk",
+          "passed": true,
+          "detail": "Projected combined open risk: 0.973% (hard ceiling 2.0%)"
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 180 pts <= max 350 pts"
+        }
+      ],
+      "disposition": "APPROVED",
+      "explanation": "Climactic selling bar detected at 23:30 UTC with 4.46x relative volume and 3.61x spread. Trigger confirmed above 45244.37. All 6 mandatory gates passed.",
+      "nextReassessment": "Archived in Trade Journal for rule calibration",
+      "calculatedLotSize": 0.16,
+      "riskAmountUsd": 118.99,
+      "riskPctOfEquity": 0.473
+    },
+    {
+      "id": "CAB-ETHUSDm-M15-1797560100",
+      "environment": "DEMO",
+      "instrumentId": "inst-eth",
+      "symbol": "EthereumUSD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-18T02:15:00.000Z",
+      "cabTimestamp": 1797560100,
+      "cabHigh": 1445.86,
+      "cabLow": 1424.68,
+      "triggerLevel": 1445.86,
+      "proposedEntry": 1445.86,
+      "stopLoss": 1424.56,
+      "takeProfit": 1488.46,
+      "relativeVolumeRatio": 3.24,
+      "spreadRatio": 2.32,
+      "volumeBasis": "Exchange Trade Volume (ETHUSDT)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 18,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 86
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Broker Health",
+          "passed": true,
+          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Instrument Spec & Symbol Validation",
+          "passed": true,
+          "detail": "ETHUSDm validated (Exchange Trade Volume (ETHUSDT))"
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness",
+          "passed": true,
+          "detail": "Status: LIVE · Source: Exchange Trade Volume (ETHUSDT) · 60s Ticks: 6727"
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Awaiting confirmation close above 1445.86"
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL & <= 2% Combined Open Risk",
+          "passed": true,
+          "detail": "Projected combined open risk: 1% (hard ceiling 2.0%)"
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 25 pts <= max 60 pts"
+        }
+      ],
+      "disposition": "WATCHLIST",
+      "explanation": "CAB structure identified (3.24x rel. vol), placed on Watchlist awaiting verified trigger confirmation or score threshold (current 86/100).",
+      "nextReassessment": "Reassess on next M15 bar close above 1445.86",
+      "calculatedLotSize": 4.4,
+      "riskAmountUsd": 125.62,
+      "riskPctOfEquity": 0.5
+    },
+    {
+      "id": "CAB-ETHUSDm-M15-1797561000",
+      "environment": "DEMO",
+      "instrumentId": "inst-eth",
+      "symbol": "EthereumUSD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-18T02:30:00.000Z",
+      "cabTimestamp": 1797561000,
+      "cabHigh": 1431.9,
+      "cabLow": 1415.08,
+      "triggerLevel": 1431.9,
+      "proposedEntry": 1431.9,
+      "stopLoss": 1414.96,
+      "takeProfit": 1465.78,
+      "relativeVolumeRatio": 1.92,
+      "spreadRatio": 1.69,
+      "volumeBasis": "Exchange Trade Volume (ETHUSDT)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 19,
+        "volumeConfirmation": 15,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 79
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Broker Health",
+          "passed": true,
+          "detail": "Connected to Exness (Demo Gateway) (DEMO)"
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Instrument Spec & Symbol Validation",
+          "passed": true,
+          "detail": "ETHUSDm validated (Exchange Trade Volume (ETHUSDT))"
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness",
+          "passed": true,
+          "detail": "Status: LIVE · Source: Exchange Trade Volume (ETHUSDT) · 60s Ticks: 6727"
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Awaiting confirmation close above 1431.9"
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL & <= 2% Combined Open Risk",
+          "passed": true,
+          "detail": "Projected combined open risk: 0.999% (hard ceiling 2.0%)"
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 25 pts <= max 60 pts"
+        }
+      ],
+      "disposition": "WATCHLIST",
+      "explanation": "CAB structure identified (1.92x rel. vol), placed on Watchlist awaiting verified trigger confirmation or score threshold (current 79/100).",
+      "nextReassessment": "Reassess on next M15 bar close above 1431.9",
+      "calculatedLotSize": 5.19,
+      "riskAmountUsd": 125.55,
+      "riskPctOfEquity": 0.499
+    }
+  ],
+  "journal": [
+    {
+      "id": "JRN-1041",
+      "environment": "DEMO",
+      "setupId": "CAB-XAUUSDm-M15-HIST-01",
+      "symbol": "GOLD/USD",
+      "direction": "LONG",
+      "timeframe": "M15",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "decision": "EXECUTED_DEMO",
+      "timestamp": "2026-12-18T08:36:51.628Z",
+      "proposedEntry": 2634.7,
+      "actualFill": 2634.8,
+      "stopLoss": 2624.5,
+      "takeProfit": 2655.4,
+      "lotSize": 0.12,
+      "riskUsd": 125.76,
+      "riskPct": 0.5,
+      "combinedOpenRiskPctAtDecision": 0.5,
+      "qualityScore": 89,
+      "failedGates": [],
+      "explanation": "Selling climax bar with 2.4x tick volume absorbed into 2625 support. M15 bar closed above CAB High trigger; mandatory SL placed below CAB Low."
+    },
+    {
+      "id": "JRN-1040",
+      "environment": "DEMO",
+      "setupId": "CAB-TECUSD-M15-BLOCK-01",
+      "symbol": "TECUSD",
+      "direction": "LONG",
+      "timeframe": "M15",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01"
+      ],
+      "decision": "REJECTED",
+      "timestamp": "2026-12-18T06:36:51.628Z",
+      "proposedEntry": 21150,
+      "stopLoss": 21080,
+      "lotSize": 0,
+      "riskUsd": 0,
+      "riskPct": 0,
+      "combinedOpenRiskPctAtDecision": 0.5,
+      "qualityScore": 62,
+      "failedGates": [
+        "GATE-INST-02"
+      ],
+      "explanation": "Rejected by deterministic gate GATE-INST-02: TECUSD underlying and broker contract specs are unconfirmed. Do not assume Nasdaq-100."
+    },
+    {
+      "id": "JRN-1038",
+      "environment": "DEMO",
+      "setupId": "CAB-EURUSDm-M15-HIST-02",
+      "symbol": "EUR/USD",
+      "direction": "LONG",
+      "timeframe": "M15",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "decision": "CLOSED",
+      "timestamp": "2026-12-17T09:36:51.628Z",
+      "proposedEntry": 1.0492,
+      "actualFill": 1.0492,
+      "stopLoss": 1.0457,
+      "takeProfit": 1.0562,
+      "lotSize": 0.35,
+      "riskUsd": 124.5,
+      "riskPct": 0.5,
+      "combinedOpenRiskPctAtDecision": 0.5,
+      "qualityScore": 87,
+      "failedGates": [],
+      "explanation": "Closed at fixed 2R target. Net profit reported after spread, commission, and swap.",
+      "grossPnlUsd": 91,
+      "netPnlUsd": 84.6,
+      "rMultiple": 0.68
+    }
+  ],
+  "biasReports": [
+    {
+      "id": "BIAS-GOLD-INIT",
+      "environment": "DEMO",
+      "instrumentId": "inst-gold",
+      "symbol": "GOLD/USD",
+      "createdAt": "2026-12-18T09:36:51.628Z",
+      "sessionWindow": "London / NY Overlap",
+      "bias": "Bullish",
+      "evidence": "H1 structure held higher low above 2624.50 following a 2.4x relative tick-volume selling climax candle on M15.",
+      "primaryScenario": "Continuation above 2642.00 toward 2655.40 provided pullbacks hold higher lows on declining volume.",
+      "alternativeScenario": "Failure to hold 2634.00 shifts H1 into neutral ranging between 2624.50 and 2645.00.",
+      "invalidation": "H1 candle close below 2624.50 invalidates bullish CAB absorption thesis.",
+      "keyLevels": [
+        "2624.50 (CAB Low / Invalidation)",
+        "2634.80 (Trigger Base)",
+        "2655.40 (Structural Target)"
+      ],
+      "cabImplications": "Bullish CAB test-of-strength setups valid on M5/M15 pullbacks; bearish CAB setups remain disabled (Unresolved rule).",
+      "confidenceLabel": "Moderate-High (Demo Feed)",
+      "dataFreshness": "Fresh (Tick Volume Verified)",
+      "missingInputs": "No live economic calendar feed wired yet; verify major USD releases manually.",
+      "sourceModel": "Initial Baseline Analyst"
+    }
+  ],
+  "knowledgeLibrary": [
+    {
+      "id": "KNW-001",
+      "sourceType": "Book Excerpt",
+      "title": "Trades About to Happen — Research Candidate Entry",
+      "authorOrCreator": "David H. Weis",
+      "sourceUrlOrRef": "PRD §17 Starting Collection (Owner Reference Only)",
+      "ingestedAt": "2026-12-18T00:00:00.000Z",
+      "accessDisclosure": "Candidate index only — full copyrighted text NOT ingested.",
+      "summary": "Reference candidate covering Wyckoff price-volume analysis, wave volume, absorption, springs, and upthrusts. Requires owner-supplied excerpts or licensed notes before rule extraction.",
+      "concepts": [
+        "Wyckoff Absorption",
+        "Price-Volume Wave",
+        "Spring & Upthrust"
+      ],
+      "ruleCandidates": [
+        {
+          "claim": "Climactic volume after sustained down-wave with narrow close off lows indicates potential demand absorption.",
+          "tag": "Provisional"
+        }
+      ],
+      "provenanceNote": "Registered as starting research candidate per PRD §17. No fabricated page citations."
+    },
+    {
+      "id": "KNW-002",
+      "sourceType": "Book Excerpt",
+      "title": "Trading and Exchanges — Research Candidate Entry",
+      "authorOrCreator": "Larry Harris",
+      "sourceUrlOrRef": "PRD §17 Starting Collection (Owner Reference Only)",
+      "ingestedAt": "2026-12-18T00:00:00.000Z",
+      "accessDisclosure": "Candidate index only — full copyrighted text NOT ingested.",
+      "summary": "Market microstructure, liquidity, order types, execution quality, and transaction cost modelling (spread, slippage, adverse selection).",
+      "concepts": [
+        "Transaction Cost Modelling",
+        "Liquidity & Spreads",
+        "Execution Quality"
+      ],
+      "ruleCandidates": [
+        {
+          "claim": "All backtests and position sizing must deduct conservative spread, commission, and slippage allowances.",
+          "tag": "Verified"
+        }
+      ],
+      "provenanceNote": "Registered per PRD §17 & §16 execution-cost standards."
+    }
+  ],
+  "auditLogs": [
+    {
+      "id": "AUD-1797595554383-750",
+      "timestamp": "2026-12-18T12:05:54.383Z",
+      "actor": "Owner",
+      "environment": "DEMO",
+      "category": "AUTOPILOT",
+      "action": "NEW_ENTRIES_ENABLED",
+      "detail": "Demo new-entry permission set to true."
+    },
+    {
+      "id": "AUD-1797595541983-891",
+      "timestamp": "2026-12-18T12:05:41.983Z",
+      "actor": "Owner",
+      "environment": "DEMO",
+      "category": "EXECUTION",
+      "action": "CAB_SCAN_EXECUTED",
+      "detail": "Scanned 5 watchlist instruments on M15; detected 8 evaluated setups."
+    },
+    {
+      "id": "AUD-1797594987761-668",
+      "timestamp": "2026-12-18T11:56:27.761Z",
+      "actor": "Owner",
+      "environment": "DEMO",
+      "category": "SYSTEM",
+      "action": "BROKER_RECONCILED",
+      "detail": "Demo broker gateway connected and open positions reconciled."
+    },
+    {
+      "id": "AUD-1797594987456-274",
+      "timestamp": "2026-12-18T11:56:27.456Z",
+      "actor": "Owner",
+      "environment": "DEMO",
+      "category": "SYSTEM",
+      "action": "BROKER_DISCONNECTED",
+      "detail": "Demo broker gateway disconnected; new entries automatically blocked."
+    },
+    {
+      "id": "AUD-1797594950412-947",
+      "timestamp": "2026-12-18T11:55:50.412Z",
+      "actor": "Owner",
+      "environment": "DEMO",
+      "category": "SYSTEM",
+      "action": "BROKER_RECONCILED",
+      "detail": "Demo broker gateway connected and open positions reconciled."
+    },
+    {
+      "id": "AUD-1797594950108-589",
+      "timestamp": "2026-12-18T11:55:50.108Z",
+      "actor": "Owner",
+      "environment": "DEMO",
+      "category": "SYSTEM",
+      "action": "BROKER_DISCONNECTED",
+      "detail": "Demo broker gateway disconnected; new entries automatically blocked."
+    },
+    {
+      "id": "AUD-1797594795538-788",
+      "timestamp": "2026-12-18T11:53:15.538Z",
+      "actor": "Owner",
+      "environment": "DEMO",
+      "category": "EXECUTION",
+      "action": "CAB_SCAN_EXECUTED",
+      "detail": "Scanned 5 watchlist instruments on M15; detected 0 evaluated setups."
+    },
+    {
+      "id": "AUD-1797594650764-550",
+      "timestamp": "2026-12-18T11:50:50.764Z",
+      "actor": "Owner",
+      "environment": "DEMO",
+      "category": "INSTRUMENT",
+      "action": "INSTRUMENT_UPDATED",
+      "detail": "TECUSD (UNCONFIRMED) -> status: Pending Validation, validated: false."
+    },
+    {
+      "id": "AUD-1797594129164-590",
+      "timestamp": "2026-12-18T11:42:09.164Z",
+      "actor": "Owner",
+      "environment": "DEMO",
+      "category": "EXECUTION",
+      "action": "CAB_SCAN_EXECUTED",
+      "detail": "Scanned 5 watchlist instruments on M15; detected 10 evaluated setups."
+    },
+    {
+      "id": "AUD-1797594109525-949",
+      "timestamp": "2026-12-18T11:41:49.525Z",
+      "actor": "Owner",
+      "environment": "DEMO",
+      "category": "AUTOPILOT",
+      "action": "NEW_ENTRIES_ENABLED",
+      "detail": "Demo new-entry permission set to true."
+    },
+    {
+      "id": "AUD-001",
+      "timestamp": "2026-12-18T11:36:51.627Z",
+      "actor": "System / Owner",
+      "environment": "DEMO",
+      "category": "SYSTEM",
+      "action": "PLATFORM_INITIALIZED",
+      "detail": "CABNEXA initialized in DEMO-ONLY mode. Real execution disabled and technically isolated."
+    },
+    {
+      "id": "AUD-002",
+      "timestamp": "2026-12-18T11:36:51.627Z",
+      "actor": "Risk Engine",
+      "environment": "DEMO",
+      "category": "RISK",
+      "action": "INVARIANT_ENFORCED",
+      "detail": "Combined open risk ceiling locked at 2.00% hard maximum."
+    }
+  ],
+  "roadmap": [
+    {
+      "phase": 0,
+      "name": "Research Baseline",
+      "deliverables": "CAB rulebook, source register, unresolved-rule list, data requirements",
+      "exitCriteria": "Rules classified; no invented thresholds",
+      "status": "Active Baseline"
+    },
+    {
+      "phase": 1,
+      "name": "Foundation",
+      "deliverables": "Frontend, backend API, persistent store, auth, demo/real isolation",
+      "exitCriteria": "Secure owner session; demo/real isolation",
+      "status": "Active Baseline"
+    },
+    {
+      "phase": 2,
+      "name": "Design System",
+      "deliverables": "Dark/light, moon/sun control, accent presets, responsive shell",
+      "exitCriteria": "Theme persists; accessible contrast",
+      "status": "Active Baseline"
+    },
+    {
+      "phase": 3,
+      "name": "Admin & Capital",
+      "deliverables": "Owner controls, capital events, risk settings, immutable audit log",
+      "exitCriteria": "Broker equity distinguished from manual allocations",
+      "status": "Active Baseline"
+    },
+    {
+      "phase": 4,
+      "name": "Broker Gateway",
+      "deliverables": "Demo connection, account sync, specs and reconciliation",
+      "exitCriteria": "No order until verified; disconnect lock works",
+      "status": "In Progress"
+    },
+    {
+      "phase": 5,
+      "name": "Instruments & Data",
+      "deliverables": "Dynamic watchlist, price/volume ingestion and quality checks",
+      "exitCriteria": "Symbols and volume basis validated",
+      "status": "Active Baseline"
+    },
+    {
+      "phase": 6,
+      "name": "CAB Scanner & Charts",
+      "deliverables": "Candidate detection, volume histogram, trigger annotations",
+      "exitCriteria": "Verified test cases; chart labels match rulebook",
+      "status": "Active Baseline"
+    },
+    {
+      "phase": 7,
+      "name": "Decision & Risk",
+      "deliverables": "Quality scoring, mandatory gates, sizing, <=2% combined exposure",
+      "exitCriteria": "Independent risk tests; <=2% combined open risk",
+      "status": "Active Baseline"
+    },
+    {
+      "phase": 8,
+      "name": "Market Intelligence",
+      "deliverables": "Daily bias, narrative, scenarios and forecast archive",
+      "exitCriteria": "Every report has evidence, freshness and invalidation",
+      "status": "Active Baseline"
+    },
+    {
+      "phase": 9,
+      "name": "Backtesting",
+      "deliverables": "Historical replay, costs, out-of-sample and robustness",
+      "exitCriteria": "Reproducible baseline results",
+      "status": "Planned"
+    },
+    {
+      "phase": 10,
+      "name": "Demo Autopilot",
+      "deliverables": "Automated demo orders, position management and recovery",
+      "exitCriteria": "No duplicates; mandatory SL; restart reconciliation",
+      "status": "In Progress"
+    },
+    {
+      "phase": 11,
+      "name": "Learning Centre",
+      "deliverables": "Source ingestion, knowledge search, rule extraction",
+      "exitCriteria": "Traceable citations; copyright-aware handling",
+      "status": "Active Baseline"
+    },
+    {
+      "phase": 12,
+      "name": "Experiments & Approvals",
+      "deliverables": "Research lab, comparison, owner approval and version promotion",
+      "exitCriteria": "No silent production rule changes",
+      "status": "Planned"
+    },
+    {
+      "phase": 13,
+      "name": "Analytics & Operations",
+      "deliverables": "Journal, reports, alerts, backups and deployment hardening",
+      "exitCriteria": "Recovery drills and audit completeness",
+      "status": "In Progress"
+    },
+    {
+      "phase": 14,
+      "name": "Real-Account Readiness",
+      "deliverables": "Separate security, compliance, execution and risk review",
+      "exitCriteria": "Explicit owner activation after all gates; disabled until then",
+      "status": "Planned"
+    }
+  ],
+  "drawings": {
+    "inst-eurusd::M3": []
+  }
+}

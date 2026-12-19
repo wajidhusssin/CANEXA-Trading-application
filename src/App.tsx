@@ -16,6 +16,7 @@ import type {
 import { TerminalShell } from './components/TerminalShell';
 import { DashboardView } from './components/DashboardView';
 import { LiveChartsView } from './components/LiveChartsView';
+import { EChartsView } from './components/EChartsView';
 import { JournalView, PositionsView, ScannerView } from './components/ScannerAndPositionsView';
 import {
   InstrumentsView,
@@ -125,6 +126,15 @@ export default function App() {
     const saved = localStorage.getItem('cabnexa_accent') as AccentPreset | null;
     return saved && ['emerald', 'cobalt', 'amber', 'slate'].includes(saved) ? saved : 'emerald';
   });
+
+  const [chartEngine, setChartEngine] = useState<'echarts' | 'lightweight'>(() => {
+    const saved = localStorage.getItem('cabnexa_chart_engine');
+    return saved === 'lightweight' ? 'lightweight' : 'echarts';
+  });
+
+  useEffect(() => {
+    localStorage.setItem('cabnexa_chart_engine', chartEngine);
+  }, [chartEngine]);
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', theme === 'dark');
@@ -654,15 +664,59 @@ export default function App() {
       )}
 
       {activeSection === 'charts' && (
-        <LiveChartsView
-          instruments={state.instruments}
-          theme={theme}
-          account={state.account}
-          autopilot={state.autopilot}
-          onToggleEmergencyStop={handleToggleEmergencyStop}
-          onExecuteDemoSetup={handleExecuteDemoSetup}
-          onNavigateInstruments={() => setActiveSection('instruments')}
-        />
+        <div className="space-y-4">
+          <div className="flex items-center justify-between bg-slate-900/40 dark:bg-slate-900/60 border border-slate-800 rounded-lg px-4 py-2">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] font-mono text-slate-400 uppercase tracking-wider">Chart Rendering Engine:</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setChartEngine('echarts')}
+                className={`px-3 py-1 rounded text-xs font-mono transition-colors ${
+                  chartEngine === 'echarts'
+                    ? 'bg-emerald-600 text-white font-medium shadow-sm'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                Apache ECharts (Open Source)
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartEngine('lightweight')}
+                className={`px-3 py-1 rounded text-xs font-mono transition-colors ${
+                  chartEngine === 'lightweight'
+                    ? 'bg-emerald-600 text-white font-medium shadow-sm'
+                    : 'bg-slate-800 text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                TradingView Lightweight
+              </button>
+            </div>
+          </div>
+
+          {chartEngine === 'echarts' ? (
+            <EChartsView
+              instruments={state.instruments}
+              theme={theme}
+              account={state.account}
+              autopilot={state.autopilot}
+              onToggleEmergencyStop={handleToggleEmergencyStop}
+              onExecuteDemoSetup={handleExecuteDemoSetup}
+              onNavigateInstruments={() => setActiveSection('instruments')}
+            />
+          ) : (
+            <LiveChartsView
+              instruments={state.instruments}
+              theme={theme}
+              account={state.account}
+              autopilot={state.autopilot}
+              onToggleEmergencyStop={handleToggleEmergencyStop}
+              onExecuteDemoSetup={handleExecuteDemoSetup}
+              onNavigateInstruments={() => setActiveSection('instruments')}
+            />
+          )}
+        </div>
       )}
 
       {activeSection === 'scanner' && (

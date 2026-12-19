@@ -23,7 +23,7 @@
     "newEntriesEnabled": false,
     "positionManagementActive": true,
     "emergencyStopLocked": false,
-    "lastScanAt": "2026-12-19T00:10:52.925Z"
+    "lastScanAt": "2026-12-19T00:22:27.782Z"
   },
   "riskSettings": {
     "perTradeRiskPct": 0.5,
@@ -418,7 +418,672 @@
       "exitReason": "Fixed Target Reached (Demo Verified)"
     }
   ],
-  "setups": [],
+  "setups": [
+    {
+      "id": "CAB-XAUUSDm-M15-1797558300",
+      "environment": "DEMO",
+      "instrumentId": "inst-gold",
+      "symbol": "GOLD/USD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-18T01:45:00.000Z",
+      "cabTimestamp": 1797558300,
+      "cabHigh": 3696.37,
+      "cabLow": 3686.07,
+      "triggerLevel": 3696.37,
+      "sellTriggerLevel": null,
+      "sellTriggerNote": "Bearish CAB symmetry UNRESOLVED (CAB-BEAR-05)",
+      "proposedEntry": 3696.37,
+      "stopLoss": 3685.95,
+      "takeProfit": 3717.21,
+      "relativeVolumeRatio": 2.1,
+      "spreadRatio": 1.79,
+      "volumeBasis": "Exchange Trade Volume (PAXGUSDT — GOLD PROXY)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 15,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 83
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Exness Bridge Health",
+          "passed": false,
+          "detail": "EXNESS BRIDGE: DISCONNECTED — Execution blocked; chart observation via proxy/reference only."
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Exness Symbol & Spec Verification (Non-Proxy)",
+          "passed": false,
+          "detail": "PROXY DATA — NOT BROKER DATA (PAXGUSDT — GOLD PROXY): Proxy quotes cannot validate Exness XAUUSDm or authorise orders."
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness & Integrity",
+          "passed": false,
+          "detail": "Status: DISCONNECTED (N/Ams) · PAXGUSDT — GOLD PROXY · PROXY DATA — NOT BROKER DATA — Proxy data cannot authorise trades."
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Invalidated: price closed below CAB Low (3685.95)"
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL, Non-Proxy Sizing & <= 2% Open Risk",
+          "passed": false,
+          "detail": "Blocked: Cannot calculate Exness order size from proxy quote."
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 18 pts <= max 35 pts"
+        }
+      ],
+      "disposition": "INVALIDATED",
+      "explanation": "Setup REJECTED (GATE-ENV-01, GATE-INST-02, GATE-DATA-03, GATE-TRIG-04, GATE-RISK-05). Mandatory deterministic safety gate failed; score (83/100) cannot override mandatory gates.",
+      "nextReassessment": "Archived in Trade Journal for rule calibration",
+      "calculatedLotSize": 0,
+      "riskAmountUsd": 0,
+      "riskPctOfEquity": 0,
+      "sizingBlockedReason": "Blocked: Cannot calculate Exness order size from proxy quote."
+    },
+    {
+      "id": "CAB-XAUUSDm-M15-1797584400",
+      "environment": "DEMO",
+      "instrumentId": "inst-gold",
+      "symbol": "GOLD/USD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-18T09:00:00.000Z",
+      "cabTimestamp": 1797584400,
+      "cabHigh": 3645.78,
+      "cabLow": 3633.33,
+      "triggerLevel": 3645.78,
+      "sellTriggerLevel": null,
+      "sellTriggerNote": "Bearish CAB symmetry UNRESOLVED (CAB-BEAR-05)",
+      "proposedEntry": 3645.78,
+      "stopLoss": 3633.21,
+      "takeProfit": 3670.92,
+      "relativeVolumeRatio": 3.53,
+      "spreadRatio": 2.61,
+      "volumeBasis": "Exchange Trade Volume (PAXGUSDT — GOLD PROXY)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 18,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 86
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Exness Bridge Health",
+          "passed": false,
+          "detail": "EXNESS BRIDGE: DISCONNECTED — Execution blocked; chart observation via proxy/reference only."
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Exness Symbol & Spec Verification (Non-Proxy)",
+          "passed": false,
+          "detail": "PROXY DATA — NOT BROKER DATA (PAXGUSDT — GOLD PROXY): Proxy quotes cannot validate Exness XAUUSDm or authorise orders."
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness & Integrity",
+          "passed": false,
+          "detail": "Status: DISCONNECTED (N/Ams) · PAXGUSDT — GOLD PROXY · PROXY DATA — NOT BROKER DATA — Proxy data cannot authorise trades."
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Invalidated: price closed below CAB Low (3633.21)"
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL, Non-Proxy Sizing & <= 2% Open Risk",
+          "passed": false,
+          "detail": "Blocked: Cannot calculate Exness order size from proxy quote."
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 18 pts <= max 35 pts"
+        }
+      ],
+      "disposition": "INVALIDATED",
+      "explanation": "Setup REJECTED (GATE-ENV-01, GATE-INST-02, GATE-DATA-03, GATE-TRIG-04, GATE-RISK-05). Mandatory deterministic safety gate failed; score (86/100) cannot override mandatory gates.",
+      "nextReassessment": "Archived in Trade Journal for rule calibration",
+      "calculatedLotSize": 0,
+      "riskAmountUsd": 0,
+      "riskPctOfEquity": 0,
+      "sizingBlockedReason": "Blocked: Cannot calculate Exness order size from proxy quote."
+    },
+    {
+      "id": "CAB-EURUSDm-M15-1797588000",
+      "environment": "DEMO",
+      "instrumentId": "inst-eurusd",
+      "symbol": "EUR/USD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-18T10:00:00.000Z",
+      "cabTimestamp": 1797588000,
+      "cabHigh": 1.0737,
+      "cabLow": 1.0725,
+      "triggerLevel": 1.0737,
+      "sellTriggerLevel": null,
+      "sellTriggerNote": "Bearish CAB symmetry UNRESOLVED (CAB-BEAR-05)",
+      "proposedEntry": 1.0737,
+      "stopLoss": 1.07238,
+      "takeProfit": 1.07634,
+      "relativeVolumeRatio": 2.82,
+      "spreadRatio": 1.85,
+      "volumeBasis": "Exchange Trade Volume (EURUSDT — EUR PROXY)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 18,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 86
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Exness Bridge Health",
+          "passed": false,
+          "detail": "EXNESS BRIDGE: DISCONNECTED — Execution blocked; chart observation via proxy/reference only."
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Exness Symbol & Spec Verification (Non-Proxy)",
+          "passed": false,
+          "detail": "PROXY DATA — NOT BROKER DATA (EURUSDT — EUR PROXY): Proxy quotes cannot validate Exness EURUSDm or authorise orders."
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness & Integrity",
+          "passed": false,
+          "detail": "Status: DISCONNECTED (N/Ams) · EURUSDT — EUR PROXY · PROXY DATA — NOT BROKER DATA — Proxy data cannot authorise trades."
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Invalidated: price closed below CAB Low (1.07238)"
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL, Non-Proxy Sizing & <= 2% Open Risk",
+          "passed": false,
+          "detail": "Blocked: Cannot calculate Exness order size from proxy quote."
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 8 pts <= max 18 pts"
+        }
+      ],
+      "disposition": "INVALIDATED",
+      "explanation": "Setup REJECTED (GATE-ENV-01, GATE-INST-02, GATE-DATA-03, GATE-TRIG-04, GATE-RISK-05). Mandatory deterministic safety gate failed; score (86/100) cannot override mandatory gates.",
+      "nextReassessment": "Archived in Trade Journal for rule calibration",
+      "calculatedLotSize": 0,
+      "riskAmountUsd": 0,
+      "riskPctOfEquity": 0,
+      "sizingBlockedReason": "Blocked: Cannot calculate Exness order size from proxy quote."
+    },
+    {
+      "id": "CAB-EURUSDm-M15-1797604200",
+      "environment": "DEMO",
+      "instrumentId": "inst-eurusd",
+      "symbol": "EUR/USD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-18T14:30:00.000Z",
+      "cabTimestamp": 1797604200,
+      "cabHigh": 1.0698,
+      "cabLow": 1.0684,
+      "triggerLevel": 1.0698,
+      "sellTriggerLevel": null,
+      "sellTriggerNote": "Bearish CAB symmetry UNRESOLVED (CAB-BEAR-05)",
+      "proposedEntry": 1.0698,
+      "stopLoss": 1.06828,
+      "takeProfit": 1.07284,
+      "relativeVolumeRatio": 3.21,
+      "spreadRatio": 2.19,
+      "volumeBasis": "Exchange Trade Volume (EURUSDT — EUR PROXY)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 18,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 86
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Exness Bridge Health",
+          "passed": false,
+          "detail": "EXNESS BRIDGE: DISCONNECTED — Execution blocked; chart observation via proxy/reference only."
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Exness Symbol & Spec Verification (Non-Proxy)",
+          "passed": false,
+          "detail": "PROXY DATA — NOT BROKER DATA (EURUSDT — EUR PROXY): Proxy quotes cannot validate Exness EURUSDm or authorise orders."
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness & Integrity",
+          "passed": false,
+          "detail": "Status: DISCONNECTED (N/Ams) · EURUSDT — EUR PROXY · PROXY DATA — NOT BROKER DATA — Proxy data cannot authorise trades."
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Invalidated: price closed below CAB Low (1.06828)"
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL, Non-Proxy Sizing & <= 2% Open Risk",
+          "passed": false,
+          "detail": "Blocked: Cannot calculate Exness order size from proxy quote."
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 8 pts <= max 18 pts"
+        }
+      ],
+      "disposition": "INVALIDATED",
+      "explanation": "Setup REJECTED (GATE-ENV-01, GATE-INST-02, GATE-DATA-03, GATE-TRIG-04, GATE-RISK-05). Mandatory deterministic safety gate failed; score (86/100) cannot override mandatory gates.",
+      "nextReassessment": "Archived in Trade Journal for rule calibration",
+      "calculatedLotSize": 0,
+      "riskAmountUsd": 0,
+      "riskPctOfEquity": 0,
+      "sizingBlockedReason": "Blocked: Cannot calculate Exness order size from proxy quote."
+    },
+    {
+      "id": "CAB-BTCUSDm-M15-1797550200",
+      "environment": "DEMO",
+      "instrumentId": "inst-btc",
+      "symbol": "BitcoinUSD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-17T23:30:00.000Z",
+      "cabTimestamp": 1797550200,
+      "cabHigh": 45244.37,
+      "cabLow": 44526.84,
+      "triggerLevel": 45244.37,
+      "sellTriggerLevel": null,
+      "sellTriggerNote": "Bearish CAB symmetry UNRESOLVED (CAB-BEAR-05)",
+      "proposedEntry": 45244.37,
+      "stopLoss": 44525.64,
+      "takeProfit": 46681.83,
+      "relativeVolumeRatio": 4.46,
+      "spreadRatio": 3.61,
+      "volumeBasis": "Exchange Trade Volume (BTCUSDT — CRYPTO PROXY)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 18,
+        "triggerAndPrice": 14,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 91
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Exness Bridge Health",
+          "passed": false,
+          "detail": "EXNESS BRIDGE: DISCONNECTED — Execution blocked; chart observation via proxy/reference only."
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Exness Symbol & Spec Verification (Non-Proxy)",
+          "passed": false,
+          "detail": "PROXY DATA — NOT BROKER DATA (BTCUSDT — CRYPTO PROXY): Proxy quotes cannot validate Exness BTCUSDm or authorise orders."
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness & Integrity",
+          "passed": false,
+          "detail": "Status: DISCONNECTED (N/Ams) · BTCUSDT — CRYPTO PROXY · PROXY DATA — NOT BROKER DATA — Proxy data cannot authorise trades."
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": true,
+          "detail": "Confirmed close above Buy Trigger (45244.37)"
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL, Non-Proxy Sizing & <= 2% Open Risk",
+          "passed": false,
+          "detail": "Blocked: Cannot calculate Exness order size from proxy quote."
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 180 pts <= max 350 pts"
+        }
+      ],
+      "disposition": "REJECTED",
+      "explanation": "Setup REJECTED (GATE-ENV-01, GATE-INST-02, GATE-DATA-03, GATE-RISK-05). Mandatory deterministic safety gate failed; score (91/100) cannot override mandatory gates.",
+      "nextReassessment": "Archived in Trade Journal for rule calibration",
+      "calculatedLotSize": 0,
+      "riskAmountUsd": 0,
+      "riskPctOfEquity": 0,
+      "sizingBlockedReason": "Blocked: Cannot calculate Exness order size from proxy quote."
+    },
+    {
+      "id": "CAB-BTCUSDm-M15-1797605100",
+      "environment": "DEMO",
+      "instrumentId": "inst-btc",
+      "symbol": "BitcoinUSD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-18T14:45:00.000Z",
+      "cabTimestamp": 1797605100,
+      "cabHigh": 45550,
+      "cabLow": 44548.09,
+      "triggerLevel": 45550,
+      "sellTriggerLevel": null,
+      "sellTriggerNote": "Bearish CAB symmetry UNRESOLVED (CAB-BEAR-05)",
+      "proposedEntry": 45550,
+      "stopLoss": 44546.89,
+      "takeProfit": 47556.22,
+      "relativeVolumeRatio": 5.64,
+      "spreadRatio": 4.45,
+      "volumeBasis": "Exchange Trade Volume (BTCUSDT — CRYPTO PROXY)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 18,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 86
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Exness Bridge Health",
+          "passed": false,
+          "detail": "EXNESS BRIDGE: DISCONNECTED — Execution blocked; chart observation via proxy/reference only."
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Exness Symbol & Spec Verification (Non-Proxy)",
+          "passed": false,
+          "detail": "PROXY DATA — NOT BROKER DATA (BTCUSDT — CRYPTO PROXY): Proxy quotes cannot validate Exness BTCUSDm or authorise orders."
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness & Integrity",
+          "passed": false,
+          "detail": "Status: DISCONNECTED (N/Ams) · BTCUSDT — CRYPTO PROXY · PROXY DATA — NOT BROKER DATA — Proxy data cannot authorise trades."
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Failed: Trigger confirmation close above 45550 did not occur within confirmation window."
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL, Non-Proxy Sizing & <= 2% Open Risk",
+          "passed": false,
+          "detail": "Blocked: Cannot calculate Exness order size from proxy quote."
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 180 pts <= max 350 pts"
+        }
+      ],
+      "disposition": "REJECTED",
+      "explanation": "Setup REJECTED (GATE-ENV-01, GATE-INST-02, GATE-DATA-03, GATE-TRIG-04, GATE-RISK-05). Mandatory deterministic safety gate failed; score (86/100) cannot override mandatory gates.",
+      "nextReassessment": "Archived in Trade Journal for rule calibration",
+      "calculatedLotSize": 0,
+      "riskAmountUsd": 0,
+      "riskPctOfEquity": 0,
+      "sizingBlockedReason": "Blocked: Cannot calculate Exness order size from proxy quote."
+    },
+    {
+      "id": "CAB-ETHUSDm-M15-1797599700",
+      "environment": "DEMO",
+      "instrumentId": "inst-eth",
+      "symbol": "EthereumUSD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-18T13:15:00.000Z",
+      "cabTimestamp": 1797599700,
+      "cabHigh": 1432,
+      "cabLow": 1422.01,
+      "triggerLevel": 1432,
+      "sellTriggerLevel": null,
+      "sellTriggerNote": "Bearish CAB symmetry UNRESOLVED (CAB-BEAR-05)",
+      "proposedEntry": 1432,
+      "stopLoss": 1421.89,
+      "takeProfit": 1452.22,
+      "relativeVolumeRatio": 2.03,
+      "spreadRatio": 1.63,
+      "volumeBasis": "Exchange Trade Volume (ETHUSDT — CRYPTO PROXY)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 19,
+        "volumeConfirmation": 15,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 79
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Exness Bridge Health",
+          "passed": false,
+          "detail": "EXNESS BRIDGE: DISCONNECTED — Execution blocked; chart observation via proxy/reference only."
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Exness Symbol & Spec Verification (Non-Proxy)",
+          "passed": false,
+          "detail": "PROXY DATA — NOT BROKER DATA (ETHUSDT — CRYPTO PROXY): Proxy quotes cannot validate Exness ETHUSDm or authorise orders."
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness & Integrity",
+          "passed": false,
+          "detail": "Status: DISCONNECTED (N/Ams) · ETHUSDT — CRYPTO PROXY · PROXY DATA — NOT BROKER DATA — Proxy data cannot authorise trades."
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Failed: Trigger confirmation close above 1432 did not occur within confirmation window."
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL, Non-Proxy Sizing & <= 2% Open Risk",
+          "passed": false,
+          "detail": "Blocked: Cannot calculate Exness order size from proxy quote."
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 25 pts <= max 60 pts"
+        }
+      ],
+      "disposition": "REJECTED",
+      "explanation": "Setup REJECTED (GATE-ENV-01, GATE-INST-02, GATE-DATA-03, GATE-TRIG-04, GATE-RISK-05). Mandatory deterministic safety gate failed; score (79/100) cannot override mandatory gates.",
+      "nextReassessment": "Archived in Trade Journal for rule calibration",
+      "calculatedLotSize": 0,
+      "riskAmountUsd": 0,
+      "riskPctOfEquity": 0,
+      "sizingBlockedReason": "Blocked: Cannot calculate Exness order size from proxy quote."
+    },
+    {
+      "id": "CAB-ETHUSDm-M15-1797605100",
+      "environment": "DEMO",
+      "instrumentId": "inst-eth",
+      "symbol": "EthereumUSD",
+      "timeframe": "M15",
+      "direction": "LONG",
+      "strategyVersion": "v1.0-demo-provisional",
+      "ruleIds": [
+        "CAB-CTX-01",
+        "CAB-BAR-02",
+        "CAB-VOL-03",
+        "CAB-TRG-04",
+        "CAB-RSK-06"
+      ],
+      "detectedAt": "2026-12-18T14:45:00.000Z",
+      "cabTimestamp": 1797605100,
+      "cabHigh": 1488,
+      "cabLow": 1454,
+      "triggerLevel": 1488,
+      "sellTriggerLevel": null,
+      "sellTriggerNote": "Bearish CAB symmetry UNRESOLVED (CAB-BEAR-05)",
+      "proposedEntry": 1488,
+      "stopLoss": 1453.88,
+      "takeProfit": 1556.24,
+      "relativeVolumeRatio": 5.41,
+      "spreadRatio": 4.05,
+      "volumeBasis": "Exchange Trade Volume (ETHUSDT — CRYPTO PROXY)",
+      "score": {
+        "marketContext": 17,
+        "cabCandleAndBackground": 23,
+        "volumeConfirmation": 18,
+        "triggerAndPrice": 9,
+        "executionConditions": 9,
+        "riskCompliance": 10,
+        "total": 86
+      },
+      "gates": [
+        {
+          "gateId": "GATE-ENV-01",
+          "label": "Demo Environment & Exness Bridge Health",
+          "passed": false,
+          "detail": "EXNESS BRIDGE: DISCONNECTED — Execution blocked; chart observation via proxy/reference only."
+        },
+        {
+          "gateId": "GATE-INST-02",
+          "label": "Exness Symbol & Spec Verification (Non-Proxy)",
+          "passed": false,
+          "detail": "PROXY DATA — NOT BROKER DATA (ETHUSDT — CRYPTO PROXY): Proxy quotes cannot validate Exness ETHUSDm or authorise orders."
+        },
+        {
+          "gateId": "GATE-DATA-03",
+          "label": "Market Data Freshness & Integrity",
+          "passed": false,
+          "detail": "Status: DISCONNECTED (N/Ams) · ETHUSDT — CRYPTO PROXY · PROXY DATA — NOT BROKER DATA — Proxy data cannot authorise trades."
+        },
+        {
+          "gateId": "GATE-TRIG-04",
+          "label": "CAB Trigger Confirmation",
+          "passed": false,
+          "detail": "Failed: Trigger confirmation close above 1488 did not occur within confirmation window."
+        },
+        {
+          "gateId": "GATE-RISK-05",
+          "label": "Mandatory SL, Non-Proxy Sizing & <= 2% Open Risk",
+          "passed": false,
+          "detail": "Blocked: Cannot calculate Exness order size from proxy quote."
+        },
+        {
+          "gateId": "GATE-EXEC-06",
+          "label": "Spread & Autopilot Safety Lock",
+          "passed": true,
+          "detail": "Spread 25 pts <= max 60 pts"
+        }
+      ],
+      "disposition": "REJECTED",
+      "explanation": "Setup REJECTED (GATE-ENV-01, GATE-INST-02, GATE-DATA-03, GATE-TRIG-04, GATE-RISK-05). Mandatory deterministic safety gate failed; score (86/100) cannot override mandatory gates.",
+      "nextReassessment": "Archived in Trade Journal for rule calibration",
+      "calculatedLotSize": 0,
+      "riskAmountUsd": 0,
+      "riskPctOfEquity": 0,
+      "sizingBlockedReason": "Blocked: Cannot calculate Exness order size from proxy quote."
+    }
+  ],
   "journal": [
     {
       "id": "JRN-1041",
@@ -725,6 +1390,176 @@
   },
   "notifications": [
     {
+      "id": "NOTIF-1797639962949-824",
+      "eventId": "FEED-STATUS-inst-eurusd-29960666",
+      "eventType": "MARKET_FEED_STATUS",
+      "title": "Market Feed Alert: STALE",
+      "message": "Instrument feed status is STALE. Reason: Genuine event age 3.4s (> 3s stale threshold)",
+      "instrumentId": "inst-eurusd",
+      "environment": "DEMO",
+      "brokerName": "Exness Demo",
+      "maskedAccountId": "EXN-DEMO-••••4821",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "sourceTimestampMs": 1797639962949,
+      "createdAt": "2026-12-19T00:26:02.949Z",
+      "nyTimeString": "2026-12-18 19:26:02 EST (UTC-5)",
+      "utcTimeString": "2026-12-19T00:26:02.949Z"
+    },
+    {
+      "id": "NOTIF-1797639906363-855",
+      "eventId": "FEED-STATUS-inst-gold-29960665",
+      "eventType": "MARKET_FEED_STATUS",
+      "title": "Market Feed Alert: STALE",
+      "message": "Instrument feed status is STALE. Reason: Stale price feed",
+      "instrumentId": "inst-gold",
+      "environment": "DEMO",
+      "brokerName": "Exness Demo",
+      "maskedAccountId": "EXN-DEMO-••••4821",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "sourceTimestampMs": 1797639906363,
+      "createdAt": "2026-12-19T00:25:06.363Z",
+      "nyTimeString": "2026-12-18 19:25:06 EST (UTC-5)",
+      "utcTimeString": "2026-12-19T00:25:06.363Z"
+    },
+    {
+      "id": "NOTIF-1797639882831-180",
+      "eventId": "FEED-STATUS-inst-gold-29960664",
+      "eventType": "MARKET_FEED_STATUS",
+      "title": "Market Feed Alert: STALE",
+      "message": "Instrument feed status is STALE. Reason: Stale price feed",
+      "instrumentId": "inst-gold",
+      "environment": "DEMO",
+      "brokerName": "Exness Demo",
+      "maskedAccountId": "EXN-DEMO-••••4821",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "sourceTimestampMs": 1797639882831,
+      "createdAt": "2026-12-19T00:24:42.831Z",
+      "nyTimeString": "2026-12-18 19:24:42 EST (UTC-5)",
+      "utcTimeString": "2026-12-19T00:24:42.831Z"
+    },
+    {
+      "id": "NOTIF-1797639871322-491",
+      "eventId": "FEED-STATUS-inst-eth-29960664",
+      "eventType": "MARKET_FEED_STATUS",
+      "title": "Market Feed Alert: STALE",
+      "message": "Instrument feed status is STALE. Reason: Genuine event age 3.1s (> 3s stale threshold)",
+      "instrumentId": "inst-eth",
+      "environment": "DEMO",
+      "brokerName": "Exness Demo",
+      "maskedAccountId": "EXN-DEMO-••••4821",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "sourceTimestampMs": 1797639871322,
+      "createdAt": "2026-12-19T00:24:31.322Z",
+      "nyTimeString": "2026-12-18 19:24:31 EST (UTC-5)",
+      "utcTimeString": "2026-12-19T00:24:31.322Z"
+    },
+    {
+      "id": "NOTIF-1797639870688-995",
+      "eventId": "FEED-STATUS-inst-btc-29960664",
+      "eventType": "MARKET_FEED_STATUS",
+      "title": "Market Feed Alert: STALE",
+      "message": "Instrument feed status is STALE. Reason: Genuine event age 3s (> 3s stale threshold)",
+      "instrumentId": "inst-btc",
+      "environment": "DEMO",
+      "brokerName": "Exness Demo",
+      "maskedAccountId": "EXN-DEMO-••••4821",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "sourceTimestampMs": 1797639870688,
+      "createdAt": "2026-12-19T00:24:30.688Z",
+      "nyTimeString": "2026-12-18 19:24:30 EST (UTC-5)",
+      "utcTimeString": "2026-12-19T00:24:30.688Z"
+    },
+    {
+      "id": "NOTIF-1797639863815-738",
+      "eventId": "FEED-STATUS-inst-eurusd-29960664",
+      "eventType": "MARKET_FEED_STATUS",
+      "title": "Market Feed Alert: STALE",
+      "message": "Instrument feed status is STALE. Reason: Stale price feed",
+      "instrumentId": "inst-eurusd",
+      "environment": "DEMO",
+      "brokerName": "Exness Demo",
+      "maskedAccountId": "EXN-DEMO-••••4821",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "sourceTimestampMs": 1797639863815,
+      "createdAt": "2026-12-19T00:24:23.815Z",
+      "nyTimeString": "2026-12-18 19:24:23 EST (UTC-5)",
+      "utcTimeString": "2026-12-19T00:24:23.815Z"
+    },
+    {
+      "id": "NOTIF-1797639783079-246",
+      "eventId": "FEED-STATUS-inst-gold-29960663",
+      "eventType": "MARKET_FEED_STATUS",
+      "title": "Market Feed Alert: STALE",
+      "message": "Instrument feed status is STALE. Reason: Genuine event age 3.1s (> 3s stale threshold)",
+      "instrumentId": "inst-gold",
+      "environment": "DEMO",
+      "brokerName": "Exness Demo",
+      "maskedAccountId": "EXN-DEMO-••••4821",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "sourceTimestampMs": 1797639783079,
+      "createdAt": "2026-12-19T00:23:03.079Z",
+      "nyTimeString": "2026-12-18 19:23:03 EST (UTC-5)",
+      "utcTimeString": "2026-12-19T00:23:03.079Z"
+    },
+    {
+      "id": "NOTIF-1797639778479-378",
+      "eventId": "FEED-STATUS-inst-eth-29960662",
+      "eventType": "MARKET_FEED_STATUS",
+      "title": "Market Feed Alert: STALE",
+      "message": "Instrument feed status is STALE. Reason: Genuine event age 3s (> 3s stale threshold)",
+      "instrumentId": "inst-eth",
+      "environment": "DEMO",
+      "brokerName": "Exness Demo",
+      "maskedAccountId": "EXN-DEMO-••••4821",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "sourceTimestampMs": 1797639778479,
+      "createdAt": "2026-12-19T00:22:58.479Z",
+      "nyTimeString": "2026-12-18 19:22:58 EST (UTC-5)",
+      "utcTimeString": "2026-12-19T00:22:58.479Z"
+    },
+    {
+      "id": "NOTIF-1797639754054-390",
+      "eventId": "FEED-STATUS-inst-gold-29960662",
+      "eventType": "MARKET_FEED_STATUS",
+      "title": "Market Feed Alert: STALE",
+      "message": "Instrument feed status is STALE. Reason: Stale price feed",
+      "instrumentId": "inst-gold",
+      "environment": "DEMO",
+      "brokerName": "Exness Demo",
+      "maskedAccountId": "EXN-DEMO-••••4821",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "sourceTimestampMs": 1797639754054,
+      "createdAt": "2026-12-19T00:22:34.054Z",
+      "nyTimeString": "2026-12-18 19:22:34 EST (UTC-5)",
+      "utcTimeString": "2026-12-19T00:22:34.054Z"
+    },
+    {
+      "id": "NOTIF-1797639751551-517",
+      "eventId": "FEED-STATUS-inst-eurusd-29960662",
+      "eventType": "MARKET_FEED_STATUS",
+      "title": "Market Feed Alert: STALE",
+      "message": "Instrument feed status is STALE. Reason: Stale price feed",
+      "instrumentId": "inst-eurusd",
+      "environment": "DEMO",
+      "brokerName": "Exness Demo",
+      "maskedAccountId": "EXN-DEMO-••••4821",
+      "deliveryStatus": "DELIVERED",
+      "read": false,
+      "sourceTimestampMs": 1797639751551,
+      "createdAt": "2026-12-19T00:22:31.551Z",
+      "nyTimeString": "2026-12-18 19:22:31 EST (UTC-5)",
+      "utcTimeString": "2026-12-19T00:22:31.551Z"
+    },
+    {
       "id": "NOTIF-1797639053621-584",
       "eventId": "FEED-STATUS-inst-eurusd-29960650",
       "eventType": "MARKET_FEED_STATUS",
@@ -787,7 +1622,7 @@
     "realOpenPositionsCount": 0,
     "realAggregateRiskPct": 0,
     "lastReconciliationAt": "2026-12-19T00:10:52.925Z",
-    "lockedAt": "2026-12-19T00:10:52.925Z",
+    "lockedAt": "2026-12-19T00:25:57.915Z",
     "lockReason": "Initial setup security baseline: REAL starts strictly LOCKED."
   }
 }

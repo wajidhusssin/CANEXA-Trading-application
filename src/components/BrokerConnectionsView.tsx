@@ -51,6 +51,8 @@ export const BrokerConnectionsView: React.FC<BrokerConnectionsViewProps> = ({
 
   const [showPassword, setShowPassword] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [creatingTerminalSession, setCreatingTerminalSession] = useState(false);
+  const [terminalSessionId, setTerminalSessionId] = useState<string | null>(null);
   const [ownerAuthState, setOwnerAuthState] = useState<
     'CHECKING' | 'UNCONFIGURED' | 'LOCKED' | 'AUTHENTICATED'
   >('CHECKING');
@@ -183,6 +185,46 @@ export const BrokerConnectionsView: React.FC<BrokerConnectionsViewProps> = ({
       ? connections.demo
       : connections.real
     : null;
+
+  const handleCreateTerminalSession = async () => {
+    setFeedback(null);
+    setCreatingTerminalSession(true);
+    setTerminalSessionId(null);
+    try {
+      const res = await fetch('/api/broker-connections/terminal-session', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-CABNEXA-CSRF': '1',
+        },
+        credentials: 'same-origin',
+        body: JSON.stringify({ environment: 'DEMO' }),
+      });
+      const data = (await res.json()) as { ok?: boolean; sessionId?: string; error?: string; missingInfrastructure?: string[] };
+      if (!res.ok || !data.ok || !data.sessionId) {
+        setFeedback({
+          kind: 'error',
+          text: data.error || 'Unable to create the DEMO terminal session.',
+          missing: data.missingInfrastructure,
+        });
+        return;
+      }
+      setTerminalSessionId(data.sessionId);
+      setSelectedEnv('DEMO');
+      setFeedback({
+        kind: 'success',
+        text: 'DEMO terminal session created. Configure the MT5 Expert Advisor with this session ID and the backend bridge token.',
+      });
+      await loadConnections(true);
+    } catch (err) {
+      setFeedback({
+        kind: 'error',
+        text: err instanceof Error ? err.message : 'Unable to create the DEMO terminal session.',
+      });
+    } finally {
+      setCreatingTerminalSession(false);
+    }
+  };
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -450,6 +492,46 @@ export const BrokerConnectionsView: React.FC<BrokerConnectionsViewProps> = ({
         </section>
       ) : (
       <>
+      {/* Direct MT5 terminal-to-CABNEXA DEMO bridge */}
+      <section className="p-5 rounded-lg bg-white dark:bg-[#111827] border border-emerald-500/30 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Direct Exness MT5 DEMO Terminal Bridge</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+              Creates a short-lived server-side DEMO session for the CABNEXA Expert Advisor. Your MT5 password is not requested or transmitted.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleCreateTerminalSession()}
+            disabled={creatingTerminalSession || selectedEnv === 'REAL'}
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-500 disabled:opacity-50"
+          >
+            <PlugZap className="w-3.5 h-3.5" />
+            {creatingTerminalSession ? 'Creating DEMO Session...' : 'Create DEMO Terminal Session'}
+          </button>
+        </div>
+        {selectedEnv === 'REAL' && (
+          <p className="text-xs text-amber-700 dark:text-amber-300">Select DEMO to create a terminal session. REAL ingestion is disabled.</p>
+        )}
+        {terminalSessionId && (
+          <div className="space-y-2">
+            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">One-time DEMO Session ID — copy into the MT5 EA inputs</label>
+            <textarea readOnly value={terminalSessionId} rows={2} className="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px] font-mono text-slate-900 dark:text-slate-100 break-all" />
+            <button
+              type="button"
+              onClick={() => void navigator.clipboard.writeText(terminalSessionId)}
+              className="px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              Copy Session ID
+            </button>
+          </div>
+        )}
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          The EA sends only genuine DEMO bid/ask ticks and heartbeats over HTTPS. It contains no order-placement code. Configure the same EXNESS_MT5_BRIDGE_TOKEN in Render Secrets and in the local EA inputs.
+        </p>
+      </section>
+
       {/* Side-by-side Independent DEMO & REAL Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {(['DEMO', 'REAL'] as EnvironmentMode[]).map((env) => {

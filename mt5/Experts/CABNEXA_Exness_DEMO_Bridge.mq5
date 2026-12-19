@@ -11,7 +11,6 @@ input int    InpHeartbeatSeconds = 15;
 input int    InpRequestTimeoutMs = 5000;
 
 ulong g_lastHeartbeatMs = 0;
-long  g_lastTickTimeMs = 0;
 string g_lastTickKey = "";
 bool g_warnedWebRequest = false;
 
@@ -102,7 +101,6 @@ void SendLatestTick()
 
    if(PostJson("/api/broker/ingest-tick", body))
    {
-      g_lastTickTimeMs = tick.time_msc;
       g_lastTickKey = tickKey;
    }
 }
@@ -138,7 +136,7 @@ int OnInit()
    }
 
    EventSetTimer(1);
-   SendHeartbeat(true);
+   SendHeartbeat((bool)TerminalInfoInteger(TERMINAL_CONNECTED));
    SendLatestTick();
    Print("CABNEXA Exness DEMO bridge initialized for ", _Symbol,
          ". This EA has no order-placement or trade-execution functions.");

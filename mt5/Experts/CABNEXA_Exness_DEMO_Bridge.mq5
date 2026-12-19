@@ -71,6 +71,9 @@ void SendHeartbeat(const bool terminalConnected)
 
 void SendLatestTick()
 {
+   ulong now = GetTickCount64();
+   if(g_lastTickSendMs > 0 && now - g_lastTickSendMs < 100)
+      return;
    if(!IsDemoAccount())
       return;
    if(_Symbol != InpExpectedBrokerSymbol)
@@ -102,6 +105,7 @@ void SendLatestTick()
    if(PostJson("/api/broker/ingest-tick", body))
    {
       g_lastTickKey = tickKey;
+      g_lastTickSendMs = now;
    }
 }
 
@@ -141,6 +145,12 @@ int OnInit()
    Print("CABNEXA Exness DEMO bridge initialized for ", _Symbol,
          ". This EA has no order-placement or trade-execution functions.");
    return INIT_SUCCEEDED;
+}
+
+void OnTick()
+{
+   if((bool)TerminalInfoInteger(TERMINAL_CONNECTED) && IsDemoAccount())
+      SendLatestTick();
 }
 
 void OnTimer()

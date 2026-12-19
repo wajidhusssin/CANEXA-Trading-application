@@ -2693,9 +2693,7 @@ class MarketDataFeedHub extends EventEmitter {
           : `OANDA v20 ${envLabel} (${oandaSymbol}) — ${oStatus.connectionState}`
         : oStatus.configured && oStatus.authenticated && oandaSymbol && !oandaEligible
           ? `${mapping?.proxyDisplayLabel ?? 'PROXY'} (${oandaSymbol} Ineligible on OANDA)`
-          : mapping
-            ? `${mapping.proxyDisplayLabel}`
-            : 'No Upstream Feed Mapped (Unverified Instrument)';
+          : 'Exness MT5 DEMO Bridge — DISCONNECTED; waiting for genuine DEMO ticks';
 
     const chartReferenceLabel =
       providerType === 'OANDA_V20'

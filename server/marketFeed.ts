@@ -2645,6 +2645,175 @@ class MarketDataFeedHub extends EventEmitter {
     return exnessBars.slice(-limit);
   }
 
+  public getTelemetry(instrument: InstrumentSpec, timeframe: Timeframe = 'M1'): FeedTelemetry {
+    const feed = this.feeds.get(instrument.id);
+    const mapping = feed?.mapping ?? SOURCE_SYMBOL_MAP[instrument.requestedLabel] ?? null;
+    const oandaSymbol = feed?.oandaSymbol ?? OANDA_INSTRUMENT_MAP[instrument.requestedLabel] ?? null;
+    const oStatus = oandaClient.getStatusSummary();
+    const oandaEligible = Boolean(oandaSymbol && oandaClient.isInstrumentEligible(oandaSymbol));
+    const useOanda = feed ? this.shouldUseOandaForFeed(feed) : false;
+
+    const nowMs = Date.now();
+    if (feed) {
+      const cutoff = nowMs - 60000;
+      while (feed.tickTimestamps60s.length > 0 && feed.tickTimestamps60s[0] < cutoff) {
+        feed.tickTimestamps60s.shift();
+      }
+      while (feed.quoteTimestamps60s.length > 0 && feed.quoteTimestamps60s[0] < cutoff) {
+        feed.quoteTimestamps60s.shift();
+      }
+      while (feed.tradeTimestamps60s.length > 0 && feed.tradeTimestamps60s[0] < cutoff) {
+        feed.tradeTimestamps60s.shift();
+      }
+    }
+
+    const status = feed ? this.computeInstrumentStatus(feed) : 'DISCONNECTED';
+    const providerType: FeedTelemetry['providerType'] = feed?.exnessBridgeActive
+      ? 'EXNESS_BRIDGE'
+      : useOanda
+        ? 'OANDA_V20'
+        : 'PUBLIC_PROXY';
+
+    const dataClassification: FeedTelemetry['dataClassification'] =
+      providerType === 'EXNESS_BRIDGE'
+        ? 'EXNESS_BROKER'
+        : providerType === 'OANDA_V20'
+          ? 'OANDA_REFERENCE'
+          : 'PROXY_DATA';
+
+    const isProxyData = dataClassification === 'PROXY_DATA';
+    const proxyWarningLabel = isProxyData ? 'PROXY DATA — NOT BROKER DATA' : null;
+
+    const envLabel = oStatus.environment === 'live' ? 'Live' : 'Practice';
+    const actualSource = feed?.exnessBridgeActive
+      ? `Exness Demo Bridge (${instrument.brokerSymbol})`
+      : useOanda
+        ? oStatus.streamConnected
+          ? `OANDA v20 ${envLabel} (${oandaSymbol})`
+          : `OANDA v20 ${envLabel} (${oandaSymbol}) — ${oStatus.connectionState}`
+        : oStatus.configured && oStatus.authenticated && oandaSymbol && !oandaEligible
+          ? `${mapping?.proxyDisplayLabel ?? 'PROXY'} (${oandaSymbol} Ineligible on OANDA)`
+          : mapping
+            ? `${mapping.proxyDisplayLabel}`
+            : 'No Upstream Feed Mapped (Unverified Instrument)';
+
+    const chartReferenceLabel =
+      providerType === 'OANDA_V20'
+        ? `OANDA v20 ${envLabel} (${oandaSymbol}) · Midpoint Reference`
+        : providerType === 'EXNESS_BRIDGE'
+          ? `Exness Demo Bridge (${instrument.brokerSymbol})`
+          : 'Exness MT5 DEMO Bridge — no broker candles received';
+
+    const exnessConnected = Boolean(feed?.exnessBridgeActive);
+    const executionBrokerLabel = exnessConnected
+      ? `Exness Demo Bridge: CONNECTED (${instrument.brokerSymbol})`
+      : `EXNESS BRIDGE: DISCONNECTED (${instrument.brokerSymbol} unverified)`;
+
+    const genuineSourceAgeMs =
+      feed?.lastSourceTimestampMs !== null && feed?.lastSourceTimestampMs !== undefined
+        ? Math.max(0, nowMs - feed.lastSourceTimestampMs)
+        : null;
+    const refTs = feed?.lastSourceTimestampMs ?? feed?.lastQuoteReceiptMs ?? null;
+    const lastDataAgeMs = refTs !== null ? Math.max(0, nowMs - refTs) : null;
+    const tfMeta = feed?.validatedMetaByTf.get(timeframe);
+
+    const heartbeatAtMs = feed ? this.getHeartbeatAtMs(feed) : this.binanceLastHeartbeatMs;
+    const heartbeatAgeMs = heartbeatAtMs !== null ? Math.max(0, nowMs - heartbeatAtMs) : null;
+
+    const latestExnessTick = providerType === 'EXNESS_BRIDGE' ? feed?.lastTick : null;
+    const exnessHasBrokerTickVol =
+      latestExnessTick?.brokerTickVolume !== null && latestExnessTick?.brokerTickVolume !== undefined;
+    const volumeSourceType: VolumeSourceType =
+      providerType === 'OANDA_V20'
+        ? 'BROKER_TICK_VOLUME'
+        : providerType === 'EXNESS_BRIDGE'
+          ? exnessHasBrokerTickVol
+            ? 'BROKER_TICK_VOLUME'
+            : latestExnessTick?.isGenuineTrade
+              ? 'EXCHANGE_TRADE_VOLUME'
+              : 'UNAVAILABLE'
+          : mapping
+            ? 'EXCHANGE_TRADE_VOLUME'
+            : 'UNAVAILABLE';
+
+    const volumeAvailable =
+      volumeSourceType === 'EXCHANGE_TRADE_VOLUME'
+        ? providerType === 'EXNESS_BRIDGE'
+          ? Boolean(latestExnessTick?.isGenuineTrade)
+          : Boolean(feed?.lastTrade || (feed?.barsByTf.get(timeframe)?.length ?? 0) > 0)
+        : volumeSourceType === 'BROKER_TICK_VOLUME';
+
+    return {
+      providerType,
+      dataClassification,
+      isProxyData,
+      proxyWarningLabel,
+      actualSource,
+      chartReferenceLabel,
+      executionBrokerLabel,
+      exnessBridgeConnected: exnessConnected,
+      upstreamConnected:
+        providerType === 'EXNESS_BRIDGE'
+          ? Boolean(heartbeatAtMs !== null && nowMs - heartbeatAtMs <= getHeartbeatTimeoutMs())
+          : useOanda
+            ? oStatus.streamConnected
+            : this.binanceConnected,
+      oandaStatus: oStatus,
+      oandaInstrumentEligible: oandaEligible,
+      oandaSymbol,
+      feedStatus: status,
+      lastQuote: feed?.lastQuote ?? null,
+      lastTrade: feed?.lastTrade ?? null,
+      quoteCount60s: feed?.quoteTimestamps60s.length ?? 0,
+      tradeCount60s: feed?.tradeTimestamps60s.length ?? 0,
+      totalQuoteEvents: feed?.totalQuoteEvents ?? 0,
+      totalTradeEvents: feed?.totalTradeEvents ?? 0,
+      volumeSourceType,
+      volumeAvailable,
+      lastTickReceivedAtMs: feed?.lastTickReceivedAtMs ?? null,
+      lastQuoteReceiptMs: feed?.lastQuoteReceiptMs ?? null,
+      lastSourceTimestampMs: feed?.lastSourceTimestampMs ?? null,
+      lastGenuineSourceEventAgeMs: genuineSourceAgeMs,
+      lastProcessedAtMs: feed?.lastProcessedAtMs ?? null,
+      lastDataAgeMs,
+      lastProviderToBackendDelayMs: feed?.lastProviderToBackendDelayMs ?? null,
+      lastBackendProcessingDelayMs: feed?.lastBackendProcessingDelayMs ?? null,
+      heartbeatAtMs,
+      heartbeatAgeMs,
+      ticksLast60s: feed?.tickTimestamps60s.length ?? 0,
+      freshThresholdMs: getFreshThresholdMs(),
+      delayedThresholdMs: getDelayedThresholdMs(),
+      staleThresholdMs: getDelayedThresholdMs(),
+      disconnectThresholdMs: getHeartbeatTimeoutMs(),
+      candlePriceBasis: providerType === 'PUBLIC_PROXY' ? 'EXCHANGE_TRADE' : 'MIDPOINT',
+      missingHistoricalIntervals: tfMeta?.missingHistoricalIntervals ?? 0,
+      candleOrderingValid: tfMeta?.candleOrderingValid ?? true,
+      duplicateCandlesRemoved: tfMeta?.duplicateCandlesRemoved ?? 0,
+      rejectedDuplicates: feed?.rejectedDuplicates ?? 0,
+      rejectedOutOfOrder: feed?.rejectedOutOfOrder ?? 0,
+      rejectedInvalid: feed?.rejectedInvalid ?? 0,
+      reconciliation: feed?.reconciliation ?? null,
+      lastUpstreamError: (() => {
+        const expectedProvider =
+          providerType === 'EXNESS_BRIDGE'
+            ? 'EXNESS_BRIDGE'
+            : providerType === 'OANDA_V20'
+              ? 'OANDA_V20'
+              : 'BINANCE_SPOT';
+        const scopedFeedError =
+          feed?.lastUpstreamError && feed.lastUpstreamError.provider === expectedProvider
+            ? feed.lastUpstreamError
+            : null;
+        if (scopedFeedError) return scopedFeedError;
+        if (providerType === 'PUBLIC_PROXY' && this.isBinanceCircuitOpen(nowMs)) {
+          return this.binanceCircuitLastError;
+        }
+        return null;
+      })(),
+      recentTicks: feed ? [...feed.recentTicks] : [],
+    };
+  }
+
   public async getAggregatedSeriesAsync(
     instrument: InstrumentSpec,
     timeframe: Timeframe,

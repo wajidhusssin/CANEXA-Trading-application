@@ -19,6 +19,10 @@ import {
 import {
   clearBrokerEnvironmentHeartbeat,
   connectExnessMt5,
+  createLocalDemoTerminalSession,
+  markLocalDemoTerminalConnected,
+  markLocalDemoTerminalDisconnected,
+  stopLocalDemoTerminalSession,
   createOwnerSession,
   CSRF_HEADER_NAME,
   disconnectExnessMt5,
@@ -1205,6 +1209,36 @@ async function startServer() {
     res.json(buildLiveBrokerConnectionsPayload(state));
   });
 
+  // Create a local DEMO-only session for the MT5 Expert Advisor; no broker password leaves the terminal.
+  app.post('/api/broker-connections/terminal-session', requireOwnerAuth, requireCookieCsrf, (req, res) => {
+    const bridge = getBridgeRequirements();
+    if (!bridge.bridgeTokenConfigured) {
+      return res.status(503).json({
+        error: 'EXNESS_MT5_BRIDGE_TOKEN is not configured in backend Secrets.',
+        missingInfrastructure: bridge.missingList,
+      });
+    }
+
+    const state = loadState();
+    const created = createLocalDemoTerminalSession();
+    marketFeedHub.activateExnessBridgeSession(created.sessionId);
+    appendAudit(
+      state,
+      'SYSTEM',
+      'EXNESS_MT5_DEMO_TERMINAL_SESSION_CREATED',
+      'Created a local DEMO-only MT5 Expert Advisor session. No MT5 password was requested or transmitted; REAL remains locked.'
+    );
+    saveState(state);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(201).json({
+      ok: true,
+      environment: 'DEMO',
+      sessionId: created.sessionId,
+      message: 'Session created. Attach the CABNEXA DEMO EA to the matching Exness MT5 DEMO chart to begin heartbeat and tick streaming.',
+      realTradingAuthorized: false,
+    });
+  });
+
   app.post('/api/broker-connections/connect', requireOwnerAuth, requireCookieCsrf, async (req, res) => {
     const validation = validateMt5ConnectInput(req.body);
     if (!validation.ok) {
@@ -1585,9 +1619,13 @@ async function startServer() {
 
     const terminalConnected = mt5Connected ?? true;
     if (terminalConnected) {
+      if (!markLocalDemoTerminalConnected((sessionId as string).trim(), nowMs)) {
+        return res.status(403).json({ error: 'Unable to activate the matching DEMO terminal session.' });
+      }
       recordBrokerEnvironmentHeartbeat('DEMO', nowMs);
       marketFeedHub.recordExnessHeartbeat(nowMs, (sessionId as string).trim(), true);
     } else {
+      markLocalDemoTerminalDisconnected((sessionId as string).trim());
       clearBrokerEnvironmentHeartbeat('DEMO');
       marketFeedHub.recordExnessHeartbeat(nowMs, (sessionId as string).trim(), false);
     }

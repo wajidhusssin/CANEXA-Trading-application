@@ -1023,7 +1023,6 @@ class MarketDataFeedHub extends EventEmitter {
   private watchdogTimer: NodeJS.Timeout | null = null;
   private boundaryTimer: NodeJS.Timeout | null = null;
   private started = false;
-  private oandaListenersBound = false;
 
   public start(
     instruments: InstrumentSpec[],

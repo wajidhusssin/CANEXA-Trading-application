@@ -511,12 +511,12 @@ export function getBridgeRequirements(): {
   const requirements: BrokerBridgeRequirement[] = [
     {
       id: 'bridge_url',
-      label: 'External Exness MT5 Bridge Service URL (EXNESS_MT5_BRIDGE_URL)',
+      label: 'External MT5 Bridge Service URL (optional legacy mode)',
       configured: bridgeEndpointConfigured,
-      required: true,
+      required: false,
       detail: bridgeEndpointConfigured
-        ? 'Configured on backend environment (HTTPS/HTTP bridge endpoint present).'
-        : 'Missing: Linux containers cannot run the Windows MetaTrader 5 terminal natively. Deploy an authenticated MT5 bridge service (Python MetaTrader5 API or MQL5 EA HTTP/WS bridge on a Windows VPS) and set EXNESS_MT5_BRIDGE_URL.',
+        ? 'Optional legacy external bridge endpoint is configured.'
+        : 'Not required for the direct MT5 Expert Advisor connection. The EA sends DEMO ticks directly to CABNEXA over HTTPS.',
     },
     {
       id: 'bridge_token',
@@ -524,8 +524,8 @@ export function getBridgeRequirements(): {
       configured: bridgeTokenConfigured,
       required: true,
       detail: bridgeTokenConfigured
-        ? 'Configured in backend secrets (never exposed to browser).'
-        : 'Missing: Set EXNESS_MT5_BRIDGE_TOKEN in backend Secrets so requests between CABNEXA and your MT5 bridge are mutually authenticated.',
+        ? 'Configured in backend secrets. Enter the same token only in the local MT5 EA inputs; it is never sent to the browser.'
+        : 'Missing: Set EXNESS_MT5_BRIDGE_TOKEN in backend Secrets, then configure the same value in the MT5 EA inputs.'
     },
     {
       id: 'demo_env_defaults',
@@ -551,12 +551,12 @@ export function getBridgeRequirements(): {
     .filter((r) => r.required && !r.configured)
     .map((r) => r.label);
 
-  if (!bridgeEndpointConfigured) {
-    missingList.push('Active MetaTrader 5 terminal session running Exness server connection');
+  if (!bridgeTokenConfigured) {
+    missingList.push('EXNESS_MT5_BRIDGE_TOKEN backend secret and matching MT5 EA input');
   }
 
   return {
-    bridgeConfigured: bridgeEndpointConfigured && bridgeTokenConfigured,
+    bridgeConfigured: bridgeTokenConfigured,
     bridgeEndpointConfigured,
     bridgeTokenConfigured,
     requirements,

@@ -11,6 +11,7 @@ input int    InpHeartbeatSeconds = 15;
 input int    InpRequestTimeoutMs = 5000;
 
 ulong g_lastHeartbeatMs = 0;
+ulong g_lastTickSendMs = 0;
 string g_lastTickKey = "";
 bool g_warnedWebRequest = false;
 

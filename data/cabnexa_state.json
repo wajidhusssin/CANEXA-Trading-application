@@ -15,7 +15,7 @@
     "exnessBridgeStatus": "DISCONNECTED",
     "chartObservationActive": true,
     "gatewayStatus": "Disconnected",
-    "lastSyncAt": "2026-12-18T20:21:17.564Z",
+    "lastSyncAt": "2026-12-19T00:10:52.925Z",
     "dataFreshnessSec": 999
   },
   "autopilot": {
@@ -23,7 +23,7 @@
     "newEntriesEnabled": false,
     "positionManagementActive": true,
     "emergencyStopLocked": false,
-    "lastScanAt": "2026-12-18T20:21:17.564Z"
+    "lastScanAt": "2026-12-19T00:10:52.925Z"
   },
   "riskSettings": {
     "perTradeRiskPct": 0.5,
@@ -35,7 +35,7 @@
     "minMarginLevelPct": 500,
     "capitalProtectionMode": false,
     "capitalProtectionScaleFactor": 0.5,
-    "updatedAt": "2026-12-18T20:21:17.564Z",
+    "updatedAt": "2026-12-19T00:10:52.925Z",
     "version": 1
   },
   "feedThresholds": {
@@ -382,7 +382,7 @@
       "currentPrice": 2641.2,
       "stopLoss": 2624.5,
       "takeProfit": 2655.4,
-      "openedAt": "2026-12-18T17:21:17.564Z",
+      "openedAt": "2026-12-18T21:10:52.925Z",
       "strategyVersion": "v1.0-demo-provisional",
       "openRiskUsd": 125.76,
       "openRiskPct": 0.5,
@@ -404,8 +404,8 @@
       "currentPrice": 1.0518,
       "stopLoss": 1.0457,
       "takeProfit": 1.0562,
-      "openedAt": "2026-12-17T18:21:17.564Z",
-      "closedAt": "2026-12-18T02:21:17.564Z",
+      "openedAt": "2026-12-17T22:10:52.925Z",
+      "closedAt": "2026-12-18T06:10:52.925Z",
       "strategyVersion": "v1.0-demo-provisional",
       "openRiskUsd": 124.5,
       "openRiskPct": 0.5,
@@ -436,7 +436,7 @@
         "CAB-RSK-06"
       ],
       "decision": "EXECUTED_DEMO",
-      "timestamp": "2026-12-18T17:21:17.564Z",
+      "timestamp": "2026-12-18T21:10:52.925Z",
       "proposedEntry": 2634.7,
       "actualFill": 2634.8,
       "stopLoss": 2624.5,
@@ -461,7 +461,7 @@
         "CAB-CTX-01"
       ],
       "decision": "REJECTED",
-      "timestamp": "2026-12-18T15:21:17.564Z",
+      "timestamp": "2026-12-18T19:10:52.925Z",
       "proposedEntry": 21150,
       "stopLoss": 21080,
       "lotSize": 0,
@@ -490,7 +490,7 @@
         "CAB-RSK-06"
       ],
       "decision": "CLOSED",
-      "timestamp": "2026-12-17T18:21:17.564Z",
+      "timestamp": "2026-12-17T22:10:52.925Z",
       "proposedEntry": 1.0492,
       "actualFill": 1.0492,
       "stopLoss": 1.0457,
@@ -513,7 +513,7 @@
       "environment": "DEMO",
       "instrumentId": "inst-gold",
       "symbol": "GOLD/USD",
-      "createdAt": "2026-12-18T18:21:17.564Z",
+      "createdAt": "2026-12-18T22:10:52.925Z",
       "sessionWindow": "London / NY Overlap",
       "bias": "Bullish",
       "evidence": "H1 structure held higher low above 2624.50 following a 2.4x relative tick-volume selling climax candle on M15.",
@@ -581,7 +581,7 @@
   "auditLogs": [
     {
       "id": "AUD-001",
-      "timestamp": "2026-12-18T20:21:17.564Z",
+      "timestamp": "2026-12-19T00:10:52.925Z",
       "actor": "System / Owner",
       "environment": "DEMO",
       "category": "SYSTEM",
@@ -590,7 +590,7 @@
     },
     {
       "id": "AUD-002",
-      "timestamp": "2026-12-18T20:21:17.564Z",
+      "timestamp": "2026-12-19T00:10:52.925Z",
       "actor": "Risk Engine",
       "environment": "DEMO",
       "category": "RISK",
@@ -725,24 +725,24 @@
   },
   "notifications": [
     {
-      "id": "NOTIF-1797625278192-760",
-      "eventId": "FEED-STATUS-inst-btc-29960421",
+      "id": "NOTIF-1797639053621-584",
+      "eventId": "FEED-STATUS-inst-eurusd-29960650",
       "eventType": "MARKET_FEED_STATUS",
       "title": "Market Feed Alert: STALE",
-      "message": "Instrument feed status is STALE. Reason: Genuine event age 3s (> 3s stale threshold)",
-      "instrumentId": "inst-btc",
+      "message": "Instrument feed status is STALE. Reason: Genuine event age 3.4s (> 3s stale threshold)",
+      "instrumentId": "inst-eurusd",
       "environment": "DEMO",
       "brokerName": "Exness Demo",
       "maskedAccountId": "EXN-DEMO-••••4821",
       "deliveryStatus": "DELIVERED",
       "read": false,
-      "sourceTimestampMs": 1797625278192,
-      "createdAt": "2026-12-18T20:21:18.192Z",
-      "nyTimeString": "2026-12-18 15:21:18 EST (UTC-5)",
-      "utcTimeString": "2026-12-18T20:21:18.192Z"
+      "sourceTimestampMs": 1797639053621,
+      "createdAt": "2026-12-19T00:10:53.621Z",
+      "nyTimeString": "2026-12-18 19:10:53 EST (UTC-5)",
+      "utcTimeString": "2026-12-19T00:10:53.621Z"
     },
     {
-      "id": "NOTIF-1797625277564-380",
+      "id": "NOTIF-1797639052925-169",
       "eventId": "PERSIST-ENV-REAL",
       "eventType": "CAB_GENERATED",
       "title": "Persisted Real",
@@ -752,13 +752,13 @@
       "maskedAccountId": "EXN-REAL-••••9012",
       "deliveryStatus": "DELIVERED",
       "read": false,
-      "sourceTimestampMs": 1797625277564,
-      "createdAt": "2026-12-18T20:21:17.564Z",
-      "nyTimeString": "2026-12-18 15:21:17 EST (UTC-5)",
-      "utcTimeString": "2026-12-18T20:21:17.564Z"
+      "sourceTimestampMs": 1797639052925,
+      "createdAt": "2026-12-19T00:10:52.925Z",
+      "nyTimeString": "2026-12-18 19:10:52 EST (UTC-5)",
+      "utcTimeString": "2026-12-19T00:10:52.925Z"
     },
     {
-      "id": "NOTIF-1797625277564-909",
+      "id": "NOTIF-1797639052925-199",
       "eventId": "PERSIST-ENV-DEMO",
       "eventType": "CAB_GENERATED",
       "title": "Persisted Demo",
@@ -768,10 +768,10 @@
       "maskedAccountId": "EXN-DEMO-••••4821",
       "deliveryStatus": "DELIVERED",
       "read": false,
-      "sourceTimestampMs": 1797625277564,
-      "createdAt": "2026-12-18T20:21:17.564Z",
-      "nyTimeString": "2026-12-18 15:21:17 EST (UTC-5)",
-      "utcTimeString": "2026-12-18T20:21:17.564Z"
+      "sourceTimestampMs": 1797639052925,
+      "createdAt": "2026-12-19T00:10:52.925Z",
+      "nyTimeString": "2026-12-18 19:10:52 EST (UTC-5)",
+      "utcTimeString": "2026-12-19T00:10:52.925Z"
     }
   ],
   "environmentControls": {
@@ -786,8 +786,8 @@
     "realFreeMargin": 50000,
     "realOpenPositionsCount": 0,
     "realAggregateRiskPct": 0,
-    "lastReconciliationAt": "2026-12-18T20:21:17.564Z",
-    "lockedAt": "2026-12-18T20:21:17.564Z",
+    "lastReconciliationAt": "2026-12-19T00:10:52.925Z",
+    "lockedAt": "2026-12-19T00:10:52.925Z",
     "lockReason": "Initial setup security baseline: REAL starts strictly LOCKED."
   }
 }

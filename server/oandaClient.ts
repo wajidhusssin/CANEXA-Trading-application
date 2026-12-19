@@ -589,21 +589,46 @@ export class OandaV20Client extends EventEmitter {
       if (!c.mid) continue;
       const startMs = parseOandaTimestampMs(c.time);
       const timeSec = Math.floor(startMs / 1000);
+      const open = roundTo(Number(c.mid.o), precision);
+      const high = roundTo(Number(c.mid.h), precision);
+      const low = roundTo(Number(c.mid.l), precision);
+      const close = roundTo(Number(c.mid.c), precision);
+      if (
+        !Number.isFinite(timeSec) ||
+        timeSec <= 0 ||
+        !Number.isFinite(open) ||
+        !Number.isFinite(high) ||
+        !Number.isFinite(low) ||
+        !Number.isFinite(close) ||
+        open <= 0 ||
+        high <= 0 ||
+        low <= 0 ||
+        close <= 0 ||
+        high < low ||
+        high < Math.max(open, close) ||
+        low > Math.min(open, close)
+      ) {
+        continue;
+      }
+      const vol = Number(c.volume);
+      const safeVol = Number.isFinite(vol) && vol >= 0 ? vol : 0;
       m1OrNativeBars.push({
         time: timeSec,
         startTimestampMs: timeSec * 1000,
         endTimestampMs: (timeSec + baseSec) * 1000,
-        open: roundTo(Number(c.mid.o), precision),
-        high: roundTo(Number(c.mid.h), precision),
-        low: roundTo(Number(c.mid.l), precision),
-        close: roundTo(Number(c.mid.c), precision),
-        volume: Number(c.volume) || 0,
-        tickCount: Number(c.volume) || 0,
+        open,
+        high,
+        low,
+        close,
+        volume: safeVol,
+        tickCount: safeVol,
         source: 'OANDA_V20_MID',
         priceComponent: 'MID',
         completionStatus: c.complete ? 'COMPLETED' : 'FORMING',
       });
     }
+
+    m1OrNativeBars.sort((a, b) => a.time - b.time);
 
     if (!needM3Aggregation) {
       return m1OrNativeBars.slice(-count);

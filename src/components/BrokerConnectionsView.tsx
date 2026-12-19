@@ -22,6 +22,7 @@ import type {
   EnvironmentMode,
   NavSection,
 } from '../types/cabnexa';
+import { ExnessDirectPanel } from './ExnessDirectPanel';
 
 interface BrokerConnectionsViewProps {
   state: AppStateSnapshot;
@@ -901,6 +902,14 @@ export const BrokerConnectionsView: React.FC<BrokerConnectionsViewProps> = ({
           </div>
         </section>
       </div>
+
+      {/* Native Exness Direct API (Read-Only · DEMO) */}
+      <ExnessDirectPanel
+        onAuthInvalidated={(nextState) => {
+          setConnections(null);
+          setOwnerAuthState(nextState);
+        }}
+      />
       </>
       )}
     </div>

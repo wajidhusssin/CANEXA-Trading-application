@@ -303,7 +303,7 @@ export const TerminalShell: React.FC<TerminalShellProps> = ({
         <div className="flex items-center justify-between px-2 pt-1 gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
             <img
-              src="/public/assets/aistudio/image_30326a2d.png"
+              src="/assets/aistudio/image_30326a2d.png"
               alt="CABNEXA Logo"
               className="w-8 h-8 rounded-full object-cover shadow-sm shrink-0 border border-slate-200 dark:border-slate-700"
             />

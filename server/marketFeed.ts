@@ -6,6 +6,7 @@ import {
   type OandaStreamPriceEvent,
 } from './oandaClient.ts';
 import type {
+  BinanceCircuitBreakerStatus,
   CandleBar,
   CandleReconciliationResult,
   FeedStatus,
@@ -16,12 +17,293 @@ import type {
   QuoteSnapshot,
   Timeframe,
   TradeSnapshot,
+  UpstreamErrorCode,
+  UpstreamErrorMetadata,
+  UpstreamProviderId,
   VolumeSourceType,
 } from '../src/types/cabnexa.ts';
 
 export const EXNESS_FUTURE_TIMESTAMP_TOLERANCE_MS = 5_000;
 export const DEFAULT_EXNESS_MAX_TICK_AGE_MS = 30_000;
 export const EXNESS_REPLAY_CACHE_LIMIT = 512;
+
+export const BINANCE_RESTRICTED_BASE_BACKOFF_MS = 15 * 60 * 1000; // 15 minutes
+export const BINANCE_RESTRICTED_MAX_BACKOFF_MS = 60 * 60 * 1000; // 1 hour
+export const BINANCE_RATE_LIMIT_DEFAULT_BACKOFF_MS = 60 * 1000; // 60 seconds
+export const BINANCE_RATE_LIMIT_MIN_BACKOFF_MS = 5 * 1000; // 5 seconds
+export const BINANCE_RATE_LIMIT_MAX_BACKOFF_MS = 5 * 60 * 1000; // 5 minutes
+export const UPSTREAM_KLINES_TIMEOUT_MS = 10_000;
+
+export class UpstreamMarketDataError extends Error {
+  public readonly code: UpstreamErrorCode;
+  public readonly provider: UpstreamProviderId;
+  public readonly providerLabel: string;
+  public readonly symbol: string | null;
+  public readonly httpStatus: number | null;
+  public readonly retryable: boolean;
+  public readonly circuitOpen: boolean;
+  public readonly retryAfterMs: number | null;
+  public readonly retryAtIso: string | null;
+  public readonly remediation: string;
+
+  constructor(params: {
+    code: UpstreamErrorCode;
+    provider: UpstreamProviderId;
+    providerLabel: string;
+    symbol: string | null;
+    httpStatus: number | null;
+    retryable: boolean;
+    circuitOpen?: boolean;
+    retryAfterMs?: number | null;
+    retryAtIso?: string | null;
+    message: string;
+    remediation: string;
+  }) {
+    super(params.message);
+    this.name = 'UpstreamMarketDataError';
+    this.code = params.code;
+    this.provider = params.provider;
+    this.providerLabel = params.providerLabel;
+    this.symbol = params.symbol;
+    this.httpStatus = params.httpStatus;
+    this.retryable = params.retryable;
+    this.circuitOpen = Boolean(params.circuitOpen);
+    this.retryAfterMs = params.retryAfterMs ?? null;
+    this.retryAtIso = params.retryAtIso ?? null;
+    this.remediation = params.remediation;
+  }
+
+  public toHttpStatus(): number {
+    if (this.code === 'UPSTREAM_RESTRICTED') return 451;
+    if (this.code === 'UPSTREAM_RATE_LIMITED') return 429;
+    if (this.code === 'UPSTREAM_TIMEOUT') return 504;
+    return 502;
+  }
+
+  public toMetadata(): UpstreamErrorMetadata {
+    return {
+      code: this.code,
+      provider: this.provider,
+      providerLabel: this.providerLabel,
+      symbol: this.symbol,
+      httpStatus: this.httpStatus,
+      retryable: this.retryable,
+      circuitOpen: this.circuitOpen,
+      retryAfterMs: this.retryAfterMs,
+      retryAtIso: this.retryAtIso,
+      message: this.message,
+      remediation: this.remediation,
+    };
+  }
+}
+
+export function sanitizeUpstreamErrorMessage(
+  rawText: string | null | undefined,
+  fallbackMessage: string
+): string {
+  if (!rawText || typeof rawText !== 'string') return fallbackMessage;
+  const trimmed = rawText.trim();
+  if (!trimmed) return fallbackMessage;
+
+  // Never expose raw HTML error pages to clients or logs
+  const looksLikeHtml =
+    /^\s*(?:<!doctype\s+html|<html|<head|<body|<script|<style|<title|<div|<p|<h[1-6])/i.test(
+      trimmed
+    ) || /<\/(?:html|body|head|div|script)>/i.test(trimmed);
+  if (looksLikeHtml) {
+    return fallbackMessage;
+  }
+
+  let candidate = trimmed;
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      if (typeof parsed.msg === 'string' && parsed.msg.trim()) {
+        candidate = parsed.msg.trim();
+      } else if (typeof parsed.message === 'string' && parsed.message.trim()) {
+        candidate = parsed.message.trim();
+      } else if (typeof parsed.errorMessage === 'string' && parsed.errorMessage.trim()) {
+        candidate = parsed.errorMessage.trim();
+      } else if (typeof parsed.error === 'string' && parsed.error.trim()) {
+        candidate = parsed.error.trim();
+      } else {
+        return fallbackMessage;
+      }
+    } catch {
+      return fallbackMessage;
+    }
+  }
+
+  // Strip any residual tags, control characters, and credential-like fragments
+  let cleaned = candidate
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/authorization\s*[:=]\s*(?:(?:bearer|basic)\s+)?[^\s,;]+/gi, 'authorization=[REDACTED]')
+    .replace(/bearer\s+[a-zA-Z0-9._\-+/=]+/gi, 'Bearer [REDACTED]')
+    .replace(
+      /((?:api[_-]?key|access[_-]?token|secret|password|token|signature|cookie)\s*[:=]\s*)([^\s&;,]+)/gi,
+      '$1[REDACTED]'
+    )
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+
+  if (!cleaned) return fallbackMessage;
+  if (cleaned.length > 220) {
+    cleaned = `${cleaned.slice(0, 217)}...`;
+  }
+  return cleaned;
+}
+
+export function parseRetryAfterMs(headerValue: string | null | undefined, nowMs = Date.now()): number | null {
+  if (!headerValue) return null;
+  const trimmed = headerValue.trim();
+  if (!trimmed) return null;
+  const asSeconds = Number(trimmed);
+  if (Number.isFinite(asSeconds) && asSeconds >= 0) {
+    return Math.round(asSeconds * 1000);
+  }
+  const asDate = Date.parse(trimmed);
+  if (Number.isFinite(asDate)) {
+    return Math.max(0, asDate - nowMs);
+  }
+  return null;
+}
+
+export function classifyUpstreamHttpError(params: {
+  provider: UpstreamProviderId;
+  providerLabel: string;
+  symbol: string | null;
+  httpStatus: number;
+  rawBody?: string | null;
+  retryAfterHeader?: string | null;
+  nowMs?: number;
+}): UpstreamMarketDataError {
+  const { provider, providerLabel, symbol, httpStatus, rawBody, retryAfterHeader } = params;
+  const nowMs = params.nowMs ?? Date.now();
+  const symSuffix = symbol ? ` for ${symbol}` : '';
+
+  if (httpStatus === 451) {
+    const detail = sanitizeUpstreamErrorMessage(
+      rawBody,
+      'Service unavailable from a restricted location.'
+    );
+    return new UpstreamMarketDataError({
+      code: 'UPSTREAM_RESTRICTED',
+      provider,
+      providerLabel,
+      symbol,
+      httpStatus: 451,
+      retryable: false,
+      circuitOpen: false,
+      message: `${providerLabel} restricted historical data access (HTTP 451)${symSuffix}. ${detail}`,
+      remediation:
+        'Configure an authorized market-data provider (such as OANDA v20) or run from a jurisdiction permitted by the provider terms.',
+    });
+  }
+
+  if (httpStatus === 429 || httpStatus === 418) {
+    const parsed = parseRetryAfterMs(retryAfterHeader, nowMs);
+    const retryAfterMs = Math.min(
+      BINANCE_RATE_LIMIT_MAX_BACKOFF_MS,
+      Math.max(
+        BINANCE_RATE_LIMIT_MIN_BACKOFF_MS,
+        parsed ?? BINANCE_RATE_LIMIT_DEFAULT_BACKOFF_MS
+      )
+    );
+    const detail = sanitizeUpstreamErrorMessage(rawBody, 'Rate limit exceeded.');
+    return new UpstreamMarketDataError({
+      code: 'UPSTREAM_RATE_LIMITED',
+      provider,
+      providerLabel,
+      symbol,
+      httpStatus,
+      retryable: true,
+      circuitOpen: false,
+      retryAfterMs,
+      retryAtIso: new Date(nowMs + retryAfterMs).toISOString(),
+      message: `${providerLabel} rate-limited historical candle requests (HTTP ${httpStatus})${symSuffix}. ${detail}`,
+      remediation: `Wait until ${new Date(nowMs + retryAfterMs).toISOString()} before retrying, or configure an authorized primary feed.`,
+    });
+  }
+
+  if (httpStatus >= 500 && httpStatus <= 599) {
+    const detail = sanitizeUpstreamErrorMessage(rawBody, 'Temporary upstream server failure.');
+    return new UpstreamMarketDataError({
+      code: 'UPSTREAM_SERVER_ERROR',
+      provider,
+      providerLabel,
+      symbol,
+      httpStatus,
+      retryable: true,
+      circuitOpen: false,
+      message: `${providerLabel} returned a server error (HTTP ${httpStatus})${symSuffix}. ${detail}`,
+      remediation: 'Temporary provider error. Retry shortly or switch to an authorized data provider.',
+    });
+  }
+
+  const detail = sanitizeUpstreamErrorMessage(rawBody, `HTTP ${httpStatus} response.`);
+  return new UpstreamMarketDataError({
+    code: 'UPSTREAM_UNAVAILABLE',
+    provider,
+    providerLabel,
+    symbol,
+    httpStatus,
+    retryable: false,
+    circuitOpen: false,
+    message: `${providerLabel} historical data unavailable (HTTP ${httpStatus})${symSuffix}. ${detail}`,
+    remediation: 'Verify instrument mapping and provider availability, or configure an authorized data provider.',
+  });
+}
+
+export function classifyUpstreamException(params: {
+  err: unknown;
+  provider: UpstreamProviderId;
+  providerLabel: string;
+  symbol: string | null;
+}): UpstreamMarketDataError {
+  if (params.err instanceof UpstreamMarketDataError) {
+    return params.err;
+  }
+
+  const errObj = params.err as { name?: string; message?: string; code?: string } | null;
+  const name = errObj?.name ?? '';
+  const rawMsg = errObj?.message ?? '';
+  const symSuffix = params.symbol ? ` for ${params.symbol}` : '';
+
+  if (
+    name === 'TimeoutError' ||
+    name === 'AbortError' ||
+    /timed?\s*out|abort/i.test(rawMsg)
+  ) {
+    return new UpstreamMarketDataError({
+      code: 'UPSTREAM_TIMEOUT',
+      provider: params.provider,
+      providerLabel: params.providerLabel,
+      symbol: params.symbol,
+      httpStatus: 504,
+      retryable: true,
+      circuitOpen: false,
+      message: `${params.providerLabel} historical candle request timed out${symSuffix}.`,
+      remediation: 'Upstream provider did not respond in time. Retry shortly or configure an authorized data provider.',
+    });
+  }
+
+  const sanitized = sanitizeUpstreamErrorMessage(
+    rawMsg,
+    'Unable to reach upstream market data provider.'
+  );
+  return new UpstreamMarketDataError({
+    code: 'UPSTREAM_NETWORK_ERROR',
+    provider: params.provider,
+    providerLabel: params.providerLabel,
+    symbol: params.symbol,
+    httpStatus: null,
+    retryable: true,
+    circuitOpen: false,
+    message: `${params.providerLabel} request failed${symSuffix}. ${sanitized}`,
+    remediation: 'Check outbound network access or configure an authorized market-data provider.',
+  });
+}
 
 export function getExnessMaxTickAgeMs(): number {
   const raw = Number(process.env.EXNESS_MAX_TICK_AGE_MS);
@@ -322,6 +604,10 @@ export function aggregateEventIntoBars(params: {
     return { action: 'REJECTED_OUT_OF_ORDER', gapDetectedIntervals: 0 };
   }
 
+  if (!Number.isFinite(price) || price <= 0) {
+    return { action: 'REJECTED_OUT_OF_ORDER', gapDetectedIntervals: 0 };
+  }
+
   const tfSec = TIMEFRAME_SECONDS[timeframe];
   const tickSec = Math.floor(sourceTimestampMs / 1000);
   const bucketTime = Math.floor(tickSec / tfSec) * tfSec;
@@ -551,20 +837,56 @@ export function computeNormalizedRelativeVolume(
   }
 }
 
-interface NormalizedBarValidation {
+export interface NormalizedBarValidation {
   bars: CandleBar[];
   missingHistoricalIntervals: number;
   candleOrderingValid: boolean;
   duplicateCandlesRemoved: number;
+  invalidCandlesRejected: number;
 }
 
-function validateAndNormalizeBars(
+export function isValidCandleBar(bar: CandleBar): boolean {
+  if (!bar || typeof bar !== 'object') return false;
+  if (!Number.isFinite(bar.time) || bar.time <= 0) return false;
+  if (
+    !Number.isFinite(bar.open) ||
+    !Number.isFinite(bar.high) ||
+    !Number.isFinite(bar.low) ||
+    !Number.isFinite(bar.close)
+  ) {
+    return false;
+  }
+  if (bar.open <= 0 || bar.high <= 0 || bar.low <= 0 || bar.close <= 0) {
+    return false;
+  }
+  if (bar.high < bar.low) return false;
+  if (bar.high < Math.max(bar.open, bar.close)) return false;
+  if (bar.low > Math.min(bar.open, bar.close)) return false;
+  if (!Number.isFinite(bar.volume) || bar.volume < 0) return false;
+  return true;
+}
+
+export function validateAndNormalizeBars(
   rawBars: CandleBar[],
   timeframe: Timeframe,
   is24x7: boolean
 ): NormalizedBarValidation {
   const tfSec = TIMEFRAME_SECONDS[timeframe];
-  const sorted = [...rawBars].sort((a, b) => a.time - b.time);
+  const validOnly: CandleBar[] = [];
+  let invalidCandlesRejected = 0;
+
+  for (const bar of rawBars) {
+    if (!isValidCandleBar(bar)) {
+      invalidCandlesRejected += 1;
+      continue;
+    }
+    validOnly.push({
+      ...bar,
+      time: Math.floor(bar.time),
+    });
+  }
+
+  const sorted = validOnly.sort((a, b) => a.time - b.time);
   const deduped: CandleBar[] = [];
   let duplicateCandlesRemoved = 0;
 
@@ -599,6 +921,7 @@ function validateAndNormalizeBars(
     missingHistoricalIntervals,
     candleOrderingValid,
     duplicateCandlesRemoved,
+    invalidCandlesRejected,
   };
 }
 
@@ -651,6 +974,7 @@ interface InstrumentFeedRuntime {
   recentExnessTickIds: Set<string>;
   recentExnessTickIdQueue: string[];
   reconciliation: CandleReconciliationResult | null;
+  lastUpstreamError: UpstreamErrorMetadata | null;
 }
 
 export type ExnessTickRejectionReason =
@@ -684,6 +1008,17 @@ class MarketDataFeedHub extends EventEmitter {
   private binanceHasConnectedOnce = false;
   private binanceReconnectTimer: NodeJS.Timeout | null = null;
   private binanceReconnectAttempt = 0;
+
+  // Provider-scoped circuit breaker for Binance Spot ONLY (never blocks OANDA or Exness)
+  private binanceCircuitState: 'CLOSED' | 'OPEN' = 'CLOSED';
+  private binanceCircuitCode: UpstreamErrorCode | null = null;
+  private binanceCircuitHttpStatus: number | null = null;
+  private binanceCircuitOpenedAtMs: number | null = null;
+  private binanceCircuitNextRetryAtMs: number | null = null;
+  private binanceRestrictedTripCount = 0;
+  private binanceRateLimitTripCount = 0;
+  private binanceCircuitLastError: UpstreamErrorMetadata | null = null;
+  private binanceWsFactory: (url: string) => WebSocket = (url) => new WebSocket(url);
 
   private watchdogTimer: NodeJS.Timeout | null = null;
   private boundaryTimer: NodeJS.Timeout | null = null;
@@ -727,12 +1062,180 @@ class MarketDataFeedHub extends EventEmitter {
 
   private doesAnyActiveInstrumentNeedProxy(): boolean {
     if (!this.chartObservationEnabled) return false;
+    if (this.isBinanceCircuitOpen() && this.binanceCircuitCode === 'UPSTREAM_RESTRICTED') {
+      return false;
+    }
     for (const feed of this.feeds.values()) {
       if (feed.instrument.status !== 'Active' || !isChecklistComplete(feed.instrument)) continue;
       if (this.shouldUseOandaForFeed(feed)) continue;
       if (feed.mapping) return true;
     }
     return false;
+  }
+
+  public setBinanceWsFactoryForTest(factory: ((url: string) => WebSocket) | null): void {
+    this.binanceWsFactory = factory ?? ((url) => new WebSocket(url));
+  }
+
+  public isBinanceCircuitOpen(nowMs = Date.now()): boolean {
+    if (this.binanceCircuitState !== 'OPEN') return false;
+    if (this.binanceCircuitNextRetryAtMs !== null && nowMs >= this.binanceCircuitNextRetryAtMs) {
+      // Cooldown elapsed — allow a single probe request (half-open behavior)
+      return false;
+    }
+    return true;
+  }
+
+  public getBinanceCircuitBreakerStatus(nowMs = Date.now()): BinanceCircuitBreakerStatus {
+    const open = this.isBinanceCircuitOpen(nowMs);
+    const retryAfterMs =
+      open && this.binanceCircuitNextRetryAtMs !== null
+        ? Math.max(0, this.binanceCircuitNextRetryAtMs - nowMs)
+        : null;
+    return {
+      provider: 'BINANCE_SPOT',
+      state: open ? 'OPEN' : 'CLOSED',
+      code: this.binanceCircuitCode,
+      httpStatus: this.binanceCircuitHttpStatus,
+      openedAtMs: this.binanceCircuitOpenedAtMs,
+      nextRetryAtMs: this.binanceCircuitNextRetryAtMs,
+      retryAtIso:
+        this.binanceCircuitNextRetryAtMs !== null
+          ? new Date(this.binanceCircuitNextRetryAtMs).toISOString()
+          : null,
+      retryAfterMs,
+      tripCount: this.binanceRestrictedTripCount + this.binanceRateLimitTripCount,
+      restrictedTripCount: this.binanceRestrictedTripCount,
+      rateLimitTripCount: this.binanceRateLimitTripCount,
+      lastError: this.binanceCircuitLastError ? { ...this.binanceCircuitLastError } : null,
+    };
+  }
+
+  public resetBinanceCircuitBreaker(): void {
+    this.binanceCircuitState = 'CLOSED';
+    this.binanceCircuitCode = null;
+    this.binanceCircuitHttpStatus = null;
+    this.binanceCircuitOpenedAtMs = null;
+    this.binanceCircuitNextRetryAtMs = null;
+    this.binanceRestrictedTripCount = 0;
+    this.binanceRateLimitTripCount = 0;
+    this.binanceCircuitLastError = null;
+    for (const feed of this.feeds.values()) {
+      if (feed.lastUpstreamError?.provider === 'BINANCE_SPOT') {
+        feed.lastUpstreamError = null;
+      }
+    }
+  }
+
+  private tripBinanceCircuitBreaker(err: UpstreamMarketDataError, nowMs = Date.now()): UpstreamMarketDataError {
+    let cooldownMs: number;
+    if (err.code === 'UPSTREAM_RESTRICTED') {
+      const exponent = Math.min(2, this.binanceRestrictedTripCount);
+      cooldownMs = Math.min(
+        BINANCE_RESTRICTED_MAX_BACKOFF_MS,
+        BINANCE_RESTRICTED_BASE_BACKOFF_MS * Math.pow(2, exponent)
+      );
+      this.binanceRestrictedTripCount += 1;
+      // Stop background WS reconnect spam while Binance access is restricted
+      this.pauseBinanceProxyStreamForRestriction();
+    } else if (err.code === 'UPSTREAM_RATE_LIMITED') {
+      cooldownMs = Math.min(
+        BINANCE_RATE_LIMIT_MAX_BACKOFF_MS,
+        Math.max(
+          BINANCE_RATE_LIMIT_MIN_BACKOFF_MS,
+          err.retryAfterMs ?? BINANCE_RATE_LIMIT_DEFAULT_BACKOFF_MS
+        )
+      );
+      this.binanceRateLimitTripCount += 1;
+    } else {
+      return err;
+    }
+
+    const nextRetryAtMs = nowMs + cooldownMs;
+    const retryAtIso = new Date(nextRetryAtMs).toISOString();
+    const tripped = new UpstreamMarketDataError({
+      code: err.code,
+      provider: err.provider,
+      providerLabel: err.providerLabel,
+      symbol: err.symbol,
+      httpStatus: err.httpStatus,
+      retryable: err.retryable,
+      circuitOpen: true,
+      retryAfterMs: cooldownMs,
+      retryAtIso,
+      message: err.message,
+      remediation: err.remediation,
+    });
+
+    this.binanceCircuitState = 'OPEN';
+    this.binanceCircuitCode = tripped.code;
+    this.binanceCircuitHttpStatus = tripped.httpStatus;
+    this.binanceCircuitOpenedAtMs = nowMs;
+    this.binanceCircuitNextRetryAtMs = nextRetryAtMs;
+    this.binanceCircuitLastError = tripped.toMetadata();
+    return tripped;
+  }
+
+  private clearBinanceCircuitBreakerIfClosedOrRecovered(): void {
+    const hadCircuitActivity =
+      this.binanceCircuitState !== 'CLOSED' ||
+      this.binanceCircuitLastError !== null ||
+      this.binanceRestrictedTripCount > 0 ||
+      this.binanceRateLimitTripCount > 0;
+    const hadRestriction = this.binanceCircuitCode === 'UPSTREAM_RESTRICTED';
+
+    if (hadCircuitActivity) {
+      this.binanceCircuitState = 'CLOSED';
+      this.binanceCircuitCode = null;
+      this.binanceCircuitHttpStatus = null;
+      this.binanceCircuitOpenedAtMs = null;
+      this.binanceCircuitNextRetryAtMs = null;
+      this.binanceRestrictedTripCount = 0;
+      this.binanceRateLimitTripCount = 0;
+      this.binanceCircuitLastError = null;
+    }
+
+    // Clear stale Binance errors across ALL Binance-mapped feeds on genuine recovery
+    for (const feed of this.feeds.values()) {
+      if (feed.lastUpstreamError?.provider === 'BINANCE_SPOT') {
+        feed.lastUpstreamError = null;
+      }
+    }
+
+    // Restart Binance WS stream once on genuine half-open recovery when needed
+    if (
+      (hadCircuitActivity || hadRestriction) &&
+      this.doesAnyActiveInstrumentNeedProxy() &&
+      !this.binanceWs &&
+      !this.binanceReconnectTimer
+    ) {
+      this.connectBinanceProxyStream();
+    }
+  }
+
+  private pauseBinanceProxyStreamForRestriction(): void {
+    if (this.binanceReconnectTimer) {
+      clearTimeout(this.binanceReconnectTimer);
+      this.binanceReconnectTimer = null;
+    }
+    if (this.binancePingTimer) {
+      clearInterval(this.binancePingTimer);
+      this.binancePingTimer = null;
+    }
+    if (this.binanceWatchdogTimer) {
+      clearInterval(this.binanceWatchdogTimer);
+      this.binanceWatchdogTimer = null;
+    }
+    if (this.binanceWs) {
+      const socket = this.binanceWs;
+      this.binanceWs = null;
+      try {
+        socket.close();
+      } catch {
+        // ignore
+      }
+    }
+    this.binanceConnected = false;
   }
 
   private shouldUseOandaForFeed(feed: InstrumentFeedRuntime): boolean {
@@ -764,6 +1267,7 @@ class MarketDataFeedHub extends EventEmitter {
       if (feed.oandaSymbol) {
         feed.barsByTf.clear();
         feed.validatedMetaByTf.clear();
+        feed.lastUpstreamError = null;
       }
     }
     const requestedOandaSymbols = Array.from(this.oandaSymbolToInstIds.keys());
@@ -836,6 +1340,7 @@ class MarketDataFeedHub extends EventEmitter {
           recentExnessTickIds: new Set<string>(),
           recentExnessTickIdQueue: [],
           reconciliation: null,
+          lastUpstreamError: null,
         });
       }
 
@@ -892,6 +1397,9 @@ class MarketDataFeedHub extends EventEmitter {
     for (const instId of instIds) {
       const feed = this.feeds.get(instId);
       if (!feed || feed.exnessBridgeActive) continue;
+      if (feed.lastUpstreamError && feed.lastUpstreamError.provider !== 'OANDA_V20') {
+        feed.lastUpstreamError = null;
+      }
 
       const validation = validateIncomingMarketEvent({
         expectedSymbol: feed.oandaSymbol ?? evt.instrument,
@@ -964,6 +1472,12 @@ class MarketDataFeedHub extends EventEmitter {
   }
 
   private connectBinanceProxyStream(): void {
+    if (this.isBinanceCircuitOpen() && this.binanceCircuitCode === 'UPSTREAM_RESTRICTED') {
+      return;
+    }
+    if (this.binanceWs) {
+      return;
+    }
     if (this.binancePingTimer) {
       clearInterval(this.binancePingTimer);
       this.binancePingTimer = null;
@@ -972,21 +1486,13 @@ class MarketDataFeedHub extends EventEmitter {
       clearInterval(this.binanceWatchdogTimer);
       this.binanceWatchdogTimer = null;
     }
-    if (this.binanceWs) {
-      try {
-        this.binanceWs.close();
-      } catch {
-        // ignore
-      }
-      this.binanceWs = null;
-    }
 
     const streams = ['btcusdt', 'ethusdt', 'eurusdt', 'paxgusdt']
       .flatMap((s) => [`${s}@bookTicker`, `${s}@trade`])
       .join('/');
 
     const url = `wss://stream.binance.com:9443/stream?streams=${streams}`;
-    const ws = new WebSocket(url);
+    const ws = this.binanceWsFactory(url);
     this.binanceWs = ws;
 
     ws.on('open', () => {
@@ -1049,9 +1555,76 @@ class MarketDataFeedHub extends EventEmitter {
       }
     });
 
-    ws.on('error', () => {
+    const handleWsHandshakeHttpFailure = (
+      httpStatus: number,
+      rawBody: string | null,
+      retryAfterHeader: string | null
+    ): void => {
+      const classified = classifyUpstreamHttpError({
+        provider: 'BINANCE_SPOT',
+        providerLabel: 'Binance Spot (Public Proxy)',
+        symbol: 'PUBLIC_STREAM',
+        httpStatus,
+        rawBody,
+        retryAfterHeader,
+      });
+      const finalErr =
+        classified.code === 'UPSTREAM_RESTRICTED' || classified.code === 'UPSTREAM_RATE_LIMITED'
+          ? this.tripBinanceCircuitBreaker(classified)
+          : classified;
+      const meta = finalErr.toMetadata();
+      for (const feed of this.feeds.values()) {
+        if (!feed.exnessBridgeActive && !this.shouldUseOandaForFeed(feed) && feed.mapping) {
+          feed.lastUpstreamError = { ...meta, symbol: feed.mapping.sourceSymbol };
+        }
+      }
+      this.binanceConnected = false;
+      this.evaluateStaleStates();
+    };
+
+    ws.on('unexpected-response', (_req, res) => {
+      if (this.binanceWs !== ws) return;
+      const statusCode = res.statusCode ?? 502;
+      const retryAfterHeader =
+        typeof res.headers['retry-after'] === 'string' ? res.headers['retry-after'] : null;
+      const chunks: Buffer[] = [];
+      let totalBytes = 0;
+      let handled = false;
+      const finalize = () => {
+        if (handled) return;
+        handled = true;
+        const bodyText =
+          chunks.length > 0 ? Buffer.concat(chunks).toString('utf8') : null;
+        handleWsHandshakeHttpFailure(statusCode, bodyText, retryAfterHeader);
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
+      };
+      res.on('data', (chunk: Buffer) => {
+        if (totalBytes < 4096) {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          chunks.push(buf.subarray(0, 4096 - totalBytes));
+          totalBytes += buf.length;
+        }
+      });
+      res.on('end', finalize);
+      res.on('error', finalize);
+      // Ensure response drains promptly even if server keeps socket open briefly
+      setTimeout(finalize, 250).unref?.();
+    });
+
+    ws.on('error', (err) => {
       if (this.binanceWs !== ws) return;
       this.binanceConnected = false;
+      const match = err instanceof Error ? err.message.match(/Unexpected server response:\s*(\d{3})/) : null;
+      if (match) {
+        const statusCode = Number(match[1]);
+        if (statusCode === 451 || statusCode === 429 || statusCode === 418) {
+          handleWsHandshakeHttpFailure(statusCode, null, null);
+        }
+      }
     });
 
     ws.on('close', () => {
@@ -1067,8 +1640,16 @@ class MarketDataFeedHub extends EventEmitter {
       this.binanceConnected = false;
       this.binanceWs = null;
       this.evaluateStaleStates();
+      if (this.isBinanceCircuitOpen() && this.binanceCircuitCode === 'UPSTREAM_RESTRICTED') {
+        return;
+      }
       if (!this.doesAnyActiveInstrumentNeedProxy()) return;
-      const delay = Math.min(15000, 1000 * Math.pow(2, this.binanceReconnectAttempt));
+      const baseDelay = Math.min(15000, 1000 * Math.pow(2, this.binanceReconnectAttempt));
+      const remainingCooldownMs =
+        this.isBinanceCircuitOpen() && this.binanceCircuitNextRetryAtMs !== null
+          ? Math.max(0, this.binanceCircuitNextRetryAtMs - Date.now())
+          : 0;
+      const delay = Math.max(baseDelay, remainingCooldownMs);
       this.binanceReconnectAttempt = Math.min(this.binanceReconnectAttempt + 1, 5);
       if (this.binanceReconnectTimer) clearTimeout(this.binanceReconnectTimer);
       this.binanceReconnectTimer = setTimeout(() => this.connectBinanceProxyStream(), delay);
@@ -1525,6 +2106,9 @@ class MarketDataFeedHub extends EventEmitter {
 
     this.gatewayConnected = true;
     feed.exnessBridgeActive = true;
+    if (feed.lastUpstreamError && feed.lastUpstreamError.provider !== 'EXNESS_BRIDGE') {
+      feed.lastUpstreamError = null;
+    }
     if (params.sessionId) {
       feed.exnessSessionId = params.sessionId;
     }
@@ -1927,7 +2511,7 @@ class MarketDataFeedHub extends EventEmitter {
       if (!oStatus.authenticated || !oStatus.streamConnected) {
         return 'DISCONNECTED';
       }
-    } else if (!this.binanceConnected) {
+    } else if (!this.binanceConnected || (this.isBinanceCircuitOpen() && this.binanceCircuitCode === 'UPSTREAM_RESTRICTED')) {
       return 'DISCONNECTED';
     }
 
@@ -1981,6 +2565,12 @@ class MarketDataFeedHub extends EventEmitter {
       if (!this.chartObservationEnabled) return 'Chart observation feed paused by owner';
       if (useOanda && oStatus.errorMessage) return oStatus.errorMessage;
       if (useOanda && !oStatus.streamConnected) return `OANDA stream ${oStatus.connectionState.toLowerCase()}`;
+      if (!useOanda && this.isBinanceCircuitOpen() && this.binanceCircuitCode === 'UPSTREAM_RESTRICTED') {
+        return (
+          this.binanceCircuitLastError?.message ||
+          'Binance Spot public proxy restricted access (HTTP 451). Configure an authorized provider.'
+        );
+      }
       if (!this.binanceConnected) return 'Upstream market stream disconnected';
       return 'Stream unavailable or heartbeat timeout';
     }
@@ -2081,38 +2671,147 @@ class MarketDataFeedHub extends EventEmitter {
         !oandaClient.isInstrumentEligible(feed.oandaSymbol)
       ) {
         const oStatus = oandaClient.getStatusSummary();
-        throw new Error(
-          oStatus.errorMessage ||
-            `OANDA v20 data unavailable for ${instrument.requestedLabel} (${oStatus.connectionState}).`
-        );
+        const oandaErr = new UpstreamMarketDataError({
+          code: 'UPSTREAM_UNAVAILABLE',
+          provider: 'OANDA_V20',
+          providerLabel: 'OANDA v20',
+          symbol: feed.oandaSymbol ?? instrument.requestedLabel,
+          httpStatus: null,
+          retryable: false,
+          circuitOpen: false,
+          message:
+            sanitizeUpstreamErrorMessage(oStatus.errorMessage, '') ||
+            `OANDA v20 data unavailable for ${instrument.requestedLabel} (${oStatus.connectionState}).`,
+          remediation: 'Verify OANDA v20 credentials and instrument eligibility in backend environment settings.',
+        });
+        feed.lastUpstreamError = oandaErr.toMetadata();
+        throw oandaErr;
       }
-      rawBars = (await oandaClient.fetchHistoricalCandles(feed.oandaSymbol, timeframe, fetchLimit)).map(
-        (b) => ({
-          ...b,
-          volumeSourceType: 'BROKER_TICK_VOLUME' as const,
-          volumeAvailable: true,
-          brokerTickVolume: b.volume,
-          exchangeVolume: null,
-        })
-      );
+      try {
+        rawBars = (await oandaClient.fetchHistoricalCandles(feed.oandaSymbol, timeframe, fetchLimit)).map(
+          (b) => ({
+            ...b,
+            volumeSourceType: 'BROKER_TICK_VOLUME' as const,
+            volumeAvailable: true,
+            brokerTickVolume: b.volume,
+            exchangeVolume: null,
+          })
+        );
+        feed.lastUpstreamError = null;
+      } catch (err) {
+        const typedErr = classifyUpstreamException({
+          err,
+          provider: 'OANDA_V20',
+          providerLabel: 'OANDA v20',
+          symbol: feed.oandaSymbol,
+        });
+        feed.lastUpstreamError = typedErr.toMetadata();
+        throw typedErr;
+      }
     } else {
       const mapping = feed.mapping;
       if (!mapping) return [];
+
+      const nowMs = Date.now();
+      if (this.isBinanceCircuitOpen(nowMs) && this.binanceCircuitLastError) {
+        const retryAfterMs =
+          this.binanceCircuitNextRetryAtMs !== null
+            ? Math.max(0, this.binanceCircuitNextRetryAtMs - nowMs)
+            : null;
+        const retryAtIso =
+          this.binanceCircuitNextRetryAtMs !== null
+            ? new Date(this.binanceCircuitNextRetryAtMs).toISOString()
+            : null;
+        const circuitErr = new UpstreamMarketDataError({
+          code: this.binanceCircuitLastError.code,
+          provider: 'BINANCE_SPOT',
+          providerLabel: 'Binance Spot (Public Proxy)',
+          symbol: mapping.sourceSymbol,
+          httpStatus: this.binanceCircuitLastError.httpStatus,
+          retryable: this.binanceCircuitLastError.retryable,
+          circuitOpen: true,
+          retryAfterMs,
+          retryAtIso,
+          message: `${this.binanceCircuitLastError.message} Request skipped while cooldown is active.`,
+          remediation: this.binanceCircuitLastError.remediation,
+        });
+        feed.lastUpstreamError = circuitErr.toMetadata();
+        throw circuitErr;
+      }
+
       const interval = BINANCE_INTERVAL[timeframe];
       const url = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(
         mapping.sourceSymbol
       )}&interval=${encodeURIComponent(interval)}&limit=${fetchLimit}`;
 
-      const res = await fetch(url, { signal: AbortSignal.timeout(10000) });
-      if (!res.ok) {
-        throw new Error(`Upstream klines request failed (${res.status}) for ${mapping.sourceSymbol}.`);
+      let res: Response;
+      try {
+        res = await fetch(url, { signal: AbortSignal.timeout(UPSTREAM_KLINES_TIMEOUT_MS) });
+      } catch (err) {
+        const typedErr = classifyUpstreamException({
+          err,
+          provider: 'BINANCE_SPOT',
+          providerLabel: 'Binance Spot (Public Proxy)',
+          symbol: mapping.sourceSymbol,
+        });
+        feed.lastUpstreamError = typedErr.toMetadata();
+        throw typedErr;
       }
 
-      const rawKlines = (await res.json()) as Array<
+      if (!res.ok) {
+        let rawBody: string | null = null;
+        try {
+          rawBody = await res.text();
+        } catch {
+          rawBody = null;
+        }
+        const classified = classifyUpstreamHttpError({
+          provider: 'BINANCE_SPOT',
+          providerLabel: 'Binance Spot (Public Proxy)',
+          symbol: mapping.sourceSymbol,
+          httpStatus: res.status,
+          rawBody,
+          retryAfterHeader: res.headers.get('retry-after'),
+        });
+        const finalErr =
+          classified.code === 'UPSTREAM_RESTRICTED' || classified.code === 'UPSTREAM_RATE_LIMITED'
+            ? this.tripBinanceCircuitBreaker(classified)
+            : classified;
+        feed.lastUpstreamError = finalErr.toMetadata();
+        throw finalErr;
+      }
+
+      let rawKlines: Array<
         [number, string, string, string, string, string, number, string, number, ...unknown[]]
       >;
+      try {
+        const parsed = await res.json();
+        if (!Array.isArray(parsed)) {
+          throw new Error('Unexpected non-array klines response.');
+        }
+        rawKlines = parsed as Array<
+          [number, string, string, string, string, string, number, string, number, ...unknown[]]
+        >;
+      } catch {
+        const badRespErr = new UpstreamMarketDataError({
+          code: 'UPSTREAM_BAD_RESPONSE',
+          provider: 'BINANCE_SPOT',
+          providerLabel: 'Binance Spot (Public Proxy)',
+          symbol: mapping.sourceSymbol,
+          httpStatus: res.status,
+          retryable: true,
+          circuitOpen: false,
+          message: `Binance Spot (Public Proxy) returned a malformed candle payload for ${mapping.sourceSymbol}.`,
+          remediation: 'Retry shortly or configure an authorized market-data provider.',
+        });
+        feed.lastUpstreamError = badRespErr.toMetadata();
+        throw badRespErr;
+      }
 
-      const nowMs = Date.now();
+      this.clearBinanceCircuitBreakerIfClosedOrRecovered();
+      feed.lastUpstreamError = null;
+
+      const parsedNowMs = Date.now();
       rawBars = rawKlines.map((k) => {
         const timeSec = Math.floor(k[0] / 1000);
         const startMs = timeSec * 1000;
@@ -2135,7 +2834,7 @@ class MarketDataFeedHub extends EventEmitter {
           tradeCount: numTrades,
           source: 'PUBLIC_PROXY_TRADE',
           priceComponent: 'TRADE',
-          completionStatus: endMs <= nowMs ? 'COMPLETED' : 'FORMING',
+          completionStatus: endMs <= parsedNowMs ? 'COMPLETED' : 'FORMING',
         };
       });
     }
@@ -2347,6 +3046,23 @@ class MarketDataFeedHub extends EventEmitter {
       rejectedOutOfOrder: feed?.rejectedOutOfOrder ?? 0,
       rejectedInvalid: feed?.rejectedInvalid ?? 0,
       reconciliation: feed?.reconciliation ?? null,
+      lastUpstreamError: (() => {
+        const expectedProvider =
+          providerType === 'EXNESS_BRIDGE'
+            ? 'EXNESS_BRIDGE'
+            : providerType === 'OANDA_V20'
+              ? 'OANDA_V20'
+              : 'BINANCE_SPOT';
+        const scopedFeedError =
+          feed?.lastUpstreamError && feed.lastUpstreamError.provider === expectedProvider
+            ? feed.lastUpstreamError
+            : null;
+        if (scopedFeedError) return scopedFeedError;
+        if (providerType === 'PUBLIC_PROXY' && this.isBinanceCircuitOpen(nowMs)) {
+          return this.binanceCircuitLastError;
+        }
+        return null;
+      })(),
       recentTicks: feed ? [...feed.recentTicks] : [],
     };
   }

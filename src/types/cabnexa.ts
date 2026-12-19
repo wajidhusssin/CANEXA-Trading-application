@@ -99,6 +99,132 @@ export interface BrokerConnectionsResponse {
   checkedAtIso: string;
 }
 
+export type ExnessDirectConnectionState =
+  | 'NOT_CONFIGURED'
+  | 'GATEWAY_NOT_CONFIGURED'
+  | 'CONNECTING'
+  | 'CONNECTED'
+  | 'BLOCKED'
+  | 'ERROR';
+
+export type ExnessDirectErrorCode =
+  | 'GATEWAY_NOT_CONFIGURED'
+  | 'MISSING_CREDENTIALS'
+  | 'INVALID_PRIVATE_KEY'
+  | 'INVALID_GATEWAY_URL'
+  | 'INVALID_ACCESS_POINT'
+  | 'ACCESS_POINT_ALLOWLIST_REQUIRED'
+  | 'DNS_VALIDATION_FAILED'
+  | 'NON_DEMO_ACCOUNT_BLOCKED'
+  | 'CLOUDFLARE_1010_BLOCKED'
+  | 'AUTH_FAILED'
+  | 'FORBIDDEN'
+  | 'RATE_LIMITED'
+  | 'TIMEOUT'
+  | 'NETWORK_ERROR'
+  | 'MALFORMED_RESPONSE'
+  | 'UPSTREAM_ERROR';
+
+export interface ExnessDirectStepResult {
+  step:
+    | 'CONFIG_CHECK'
+    | 'ACCESS_POINT_DISCOVERY'
+    | 'ACCESS_POINT_ALLOWLIST'
+    | 'ACCOUNT_INFO'
+    | 'DEMO_VERIFICATION'
+    | 'API_LIMITS'
+    | 'INSTRUMENTS'
+    | 'INSTRUMENT_CONDITIONS'
+    | 'TRADING_SNAPSHOT';
+  label: string;
+  status: 'PASSED' | 'SKIPPED' | 'FAILED' | 'BLOCKED' | 'NOT_RUN';
+  httpStatus: number | null;
+  detail: string;
+}
+
+export interface ExnessDirectApiLimitsSummary {
+  requestsPerSecond: number | null;
+  requestsPerMinute: number | null;
+  rawLimitCount: number | null;
+  summary: string | null;
+}
+
+export interface ExnessDirectInstrumentSummary {
+  symbol: string;
+  description?: string;
+  currencyBase?: string;
+  currencyQuote?: string;
+  tradeMode?: string;
+}
+
+export interface ExnessDirectConfigItem {
+  envVar:
+    | 'EXN_API_KEY'
+    | 'EXN_PRIVATE_KEY'
+    | 'EXN_ACCOUNT_ID'
+    | 'EXN_DISCOVERY_BASE_URL'
+    | 'EXN_ALLOWED_ACCESS_POINT_HOSTS'
+    | 'EXN_API_BASE_URL';
+  configured: boolean;
+  required: boolean;
+  detail: string;
+}
+
+export type ExnessDirectBodyClassification = 'EMPTY' | 'HTML' | 'JSON_ERROR' | 'OTHER';
+
+export interface ExnessDirectHttpErrorMetadata {
+  httpStatus: number | null;
+  contentType: string | null;
+  cfRay: string | null;
+  server: string | null;
+  bodyByteLength: number;
+  bodyClassification: ExnessDirectBodyClassification;
+  upstreamErrorCode: string | null;
+}
+
+export interface ExnessDirectStatusSnapshot {
+  broker: 'Exness';
+  environment: 'DEMO';
+  permission: 'READ-ONLY';
+  status: ExnessDirectConnectionState;
+  statusLabel: string;
+  gatewayConfigured: boolean;
+  gatewayHost: string | null;
+  accessPointHost: string | null;
+  discoveredAccessPointHost: string | null;
+  maskedAccountId: string | null;
+  configItems: ExnessDirectConfigItem[];
+  lastCheckedAtIso: string | null;
+  lastCheckedNy: string | null;
+  lastCheckedUtc: string | null;
+  lastConnectedAtIso: string | null;
+  lastConnectedNy: string | null;
+  lastConnectedUtc: string | null;
+  isDemoVerified: boolean;
+  currency: string | null;
+  balance: number | null;
+  equity: number | null;
+  usedMargin: number | null;
+  freeMargin: number | null;
+  tradeMode: string | null;
+  availableInstrumentsCount: number | null;
+  instrumentSample: ExnessDirectInstrumentSummary[];
+  instrumentConditionsChecked: boolean;
+  instrumentConditionsSampleSymbol: string | null;
+  tradingSnapshotRetrieved: boolean;
+  openPositionsCount: number | null;
+  pendingOrdersCount: number | null;
+  apiLimits: ExnessDirectApiLimitsSummary | null;
+  cloudflareBlocked: boolean;
+  rateLimitUntilIso: string | null;
+  errorCode: ExnessDirectErrorCode | null;
+  errorMessage: string | null;
+  lastErrorMetadata: ExnessDirectHttpErrorMetadata | null;
+  steps: ExnessDirectStepResult[];
+  realLocked: boolean;
+  realTradingAuthorized: boolean;
+}
+
 export interface CapitalEvent {
   id: string;
   environment: EnvironmentMode;
@@ -300,6 +426,46 @@ export interface FeedThresholds {
   disconnectMs: number;
 }
 
+export type UpstreamErrorCode =
+  | 'UPSTREAM_RESTRICTED'
+  | 'UPSTREAM_RATE_LIMITED'
+  | 'UPSTREAM_TIMEOUT'
+  | 'UPSTREAM_SERVER_ERROR'
+  | 'UPSTREAM_NETWORK_ERROR'
+  | 'UPSTREAM_UNAVAILABLE'
+  | 'UPSTREAM_BAD_RESPONSE';
+
+export type UpstreamProviderId = 'BINANCE_SPOT' | 'OANDA_V20' | 'EXNESS_BRIDGE' | 'UNKNOWN';
+
+export interface UpstreamErrorMetadata {
+  code: UpstreamErrorCode;
+  provider: UpstreamProviderId;
+  providerLabel: string;
+  symbol: string | null;
+  httpStatus: number | null;
+  retryable: boolean;
+  circuitOpen: boolean;
+  retryAfterMs: number | null;
+  retryAtIso: string | null;
+  message: string;
+  remediation: string;
+}
+
+export interface BinanceCircuitBreakerStatus {
+  provider: 'BINANCE_SPOT';
+  state: 'CLOSED' | 'OPEN';
+  code: UpstreamErrorCode | null;
+  httpStatus: number | null;
+  openedAtMs: number | null;
+  nextRetryAtMs: number | null;
+  retryAtIso: string | null;
+  retryAfterMs: number | null;
+  tripCount: number;
+  restrictedTripCount?: number;
+  rateLimitTripCount?: number;
+  lastError: UpstreamErrorMetadata | null;
+}
+
 export interface FeedTelemetry {
   providerType: 'OANDA_V20' | 'EXNESS_BRIDGE' | 'PUBLIC_PROXY';
   dataClassification: 'PROXY_DATA' | 'OANDA_REFERENCE' | 'EXNESS_BROKER';
@@ -345,6 +511,7 @@ export interface FeedTelemetry {
   rejectedOutOfOrder: number;
   rejectedInvalid: number;
   reconciliation: CandleReconciliationResult | null;
+  lastUpstreamError?: UpstreamErrorMetadata | null;
   recentTicks: MarketTick[];
 }
 
@@ -362,6 +529,7 @@ export type MarketWsServerMessage =
       oandaStatus: OandaStatusSummary;
       serverTimeMs: number;
       status: FeedStatus;
+      reason?: string;
       lastSeq: number;
       lastTickReceivedAtMs: number | null;
       lastQuoteReceiptMs: number | null;

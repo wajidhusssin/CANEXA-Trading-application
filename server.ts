@@ -55,11 +55,14 @@ import {
   getHeartbeatTimeoutMs,
   isChecklistComplete,
   marketFeedHub,
+  sanitizeUpstreamErrorMessage,
   setFeedThresholds,
   SOURCE_SYMBOL_MAP,
   TIMEFRAME_SECONDS,
+  UpstreamMarketDataError,
 } from './server/marketFeed.ts';
 import { oandaClient } from './server/oandaClient.ts';
+import { exnessDirectClient } from './server/exnessDirectClient.ts';
 import { formatNyDateTime, formatUtcHms, getNewYorkZoneInfo } from './src/utils/timezone.ts';
 import type {
   AppStateSnapshot,
@@ -75,6 +78,7 @@ import type {
   QuoteSnapshot,
   Timeframe,
   TradeSnapshot,
+  UpstreamErrorMetadata,
 } from './src/types/cabnexa.ts';
 import type { ChartDrawing } from './src/types/drawings.ts';
 
@@ -288,6 +292,7 @@ async function startServer() {
   const ingestRateLimiter = createSlidingWindowLimiter(600, 10_000);
   const heartbeatRateLimiter = createSlidingWindowLimiter(12, 10_000);
   const ownerLoginRateLimiter = createSlidingWindowLimiter(10, 60_000);
+  const exnessDirectVerifyRateLimiter = createSlidingWindowLimiter(6, 60_000);
   const ownerGlobalLoginRateLimiter = createSlidingWindowLimiter(25, 60_000);
 
   const buildOwnerCookieHeader = (
@@ -724,75 +729,108 @@ async function startServer() {
     const nowMs = Date.now();
     const expectedBucketSec = Math.floor(Math.floor(nowMs / 1000) / tfSec) * tfSec;
 
-    const instrumentDiagnostics = await Promise.all(
-      state.instruments.map(async (inst) => {
-        const telemetry = marketFeedHub.getTelemetry(inst, tf);
-        let latestBar = null;
-        if (inst.status === 'Active' && isInstrumentValidated(inst)) {
-          try {
-            const series = await generateMarketSeriesAsync(inst, tf, 10);
-            latestBar = series.bars[series.bars.length - 1] ?? null;
-          } catch {
-            latestBar = null;
+    // Sequential inspection prevents concurrent cold-start requests against a restricted upstream
+    const instrumentDiagnostics = [];
+    for (const inst of state.instruments) {
+      const telemetry = marketFeedHub.getTelemetry(inst, tf);
+      let latestBar = null;
+      let fetchedError: UpstreamErrorMetadata | null = null;
+      if (inst.status === 'Active' && isInstrumentValidated(inst)) {
+        try {
+          const series = await generateMarketSeriesAsync(inst, tf, 10);
+          latestBar = series.bars[series.bars.length - 1] ?? null;
+        } catch (err) {
+          latestBar = null;
+          if (err instanceof UpstreamMarketDataError) {
+            fetchedError = err.toMetadata();
+          } else {
+            fetchedError = {
+              code: 'UPSTREAM_UNAVAILABLE',
+              provider: telemetry.providerType === 'OANDA_V20' ? 'OANDA_V20' : telemetry.providerType === 'EXNESS_BRIDGE' ? 'EXNESS_BRIDGE' : 'BINANCE_SPOT',
+              providerLabel: telemetry.providerType === 'OANDA_V20' ? 'OANDA v20' : telemetry.providerType === 'EXNESS_BRIDGE' ? 'Exness Bridge' : 'Binance Spot (Public Proxy)',
+              symbol: telemetry.oandaSymbol ?? SOURCE_SYMBOL_MAP[inst.requestedLabel]?.sourceSymbol ?? null,
+              httpStatus: null,
+              retryable: true,
+              circuitOpen: false,
+              retryAfterMs: null,
+              retryAtIso: null,
+              message: sanitizeUpstreamErrorMessage(
+                err instanceof Error ? err.message : null,
+                'Unable to retrieve upstream market bars.'
+              ),
+              remediation: 'Retry shortly or configure an authorized market-data provider.',
+            };
           }
         }
-        const latestTickMs = telemetry.lastTickReceivedAtMs;
-        return {
-          instrumentId: inst.id,
-          requestedLabel: inst.requestedLabel,
-          brokerSymbol: inst.brokerSymbol,
-          oandaSymbol: telemetry.oandaSymbol,
-          oandaInstrumentEligible: telemetry.oandaInstrumentEligible,
-          status: inst.status,
-          validated: isInstrumentValidated(inst),
-          providerType: telemetry.providerType,
-          dataClassification: telemetry.dataClassification,
-          isProxyData: telemetry.isProxyData,
-          proxyWarningLabel: telemetry.proxyWarningLabel,
-          feedStatus: telemetry.feedStatus,
-          actualSource: telemetry.actualSource,
-          chartReferenceLabel: telemetry.chartReferenceLabel,
-          executionBrokerLabel: telemetry.executionBrokerLabel,
-          exnessBridgeConnected: telemetry.exnessBridgeConnected,
-          volumeSourceType: telemetry.volumeSourceType,
-          volumeAvailable: telemetry.volumeAvailable,
-          lastQuote: telemetry.lastQuote,
-          lastTrade: telemetry.lastTrade,
-          quoteCount60s: telemetry.quoteCount60s,
-          tradeCount60s: telemetry.tradeCount60s,
-          totalQuoteEvents: telemetry.totalQuoteEvents,
-          totalTradeEvents: telemetry.totalTradeEvents,
-          lastTickReceivedAtMs: latestTickMs,
-          lastTickReceivedIso: latestTickMs ? new Date(latestTickMs).toISOString() : null,
-          lastQuoteReceiptMs: telemetry.lastQuoteReceiptMs,
-          lastSourceTimestampMs: telemetry.lastSourceTimestampMs,
-          lastSourceTimestampIso: telemetry.lastSourceTimestampMs
-            ? new Date(telemetry.lastSourceTimestampMs).toISOString()
-            : null,
-          lastGenuineSourceEventAgeMs: telemetry.lastGenuineSourceEventAgeMs,
-          lastProcessedAtMs: telemetry.lastProcessedAtMs,
-          providerToBackendDelayMs: telemetry.lastProviderToBackendDelayMs,
-          backendProcessingDelayMs: telemetry.lastBackendProcessingDelayMs,
-          dataAgeMs: telemetry.lastDataAgeMs,
-          heartbeatAtMs: telemetry.heartbeatAtMs,
-          heartbeatAgeMs: telemetry.heartbeatAgeMs,
-          ticksLast60s: telemetry.ticksLast60s,
-          missingHistoricalIntervals: telemetry.missingHistoricalIntervals,
-          candleOrderingValid: telemetry.candleOrderingValid,
-          duplicateCandlesRemoved: telemetry.duplicateCandlesRemoved,
-          rejectedDuplicates: telemetry.rejectedDuplicates,
-          rejectedOutOfOrder: telemetry.rejectedOutOfOrder,
-          rejectedInvalid: telemetry.rejectedInvalid,
-          reconciliation: telemetry.reconciliation,
-          latestBar,
-          latestBarTimeIso: latestBar ? new Date(latestBar.time * 1000).toISOString() : null,
-          latestBarTimeNy: latestBar ? formatNyDateTime(latestBar.time * 1000) : null,
-          expectedBucketTimeIso: new Date(expectedBucketSec * 1000).toISOString(),
-          expectedBucketTimeNy: formatNyDateTime(expectedBucketSec * 1000),
-          bucketAligned: latestBar ? latestBar.time === expectedBucketSec : false,
-        };
-      })
-    );
+      }
+      const expectedProvider =
+        telemetry.providerType === 'EXNESS_BRIDGE'
+          ? 'EXNESS_BRIDGE'
+          : telemetry.providerType === 'OANDA_V20'
+            ? 'OANDA_V20'
+            : 'BINANCE_SPOT';
+      const scopedFetchedError =
+        fetchedError && fetchedError.provider === expectedProvider ? fetchedError : null;
+      const effectiveUpstreamError = scopedFetchedError ?? telemetry.lastUpstreamError ?? null;
+      const latestTickMs = telemetry.lastTickReceivedAtMs;
+      instrumentDiagnostics.push({
+        instrumentId: inst.id,
+        requestedLabel: inst.requestedLabel,
+        brokerSymbol: inst.brokerSymbol,
+        oandaSymbol: telemetry.oandaSymbol,
+        oandaInstrumentEligible: telemetry.oandaInstrumentEligible,
+        status: inst.status,
+        validated: isInstrumentValidated(inst),
+        providerType: telemetry.providerType,
+        dataClassification: telemetry.dataClassification,
+        isProxyData: telemetry.isProxyData,
+        proxyWarningLabel: telemetry.proxyWarningLabel,
+        feedStatus: telemetry.feedStatus,
+        feedRestricted: effectiveUpstreamError?.code === 'UPSTREAM_RESTRICTED',
+        feedErrorMessage: effectiveUpstreamError?.message ?? null,
+        upstreamError: effectiveUpstreamError,
+        actualSource: telemetry.actualSource,
+        chartReferenceLabel: telemetry.chartReferenceLabel,
+        executionBrokerLabel: telemetry.executionBrokerLabel,
+        exnessBridgeConnected: telemetry.exnessBridgeConnected,
+        volumeSourceType: telemetry.volumeSourceType,
+        volumeAvailable: telemetry.volumeAvailable,
+        lastQuote: telemetry.lastQuote,
+        lastTrade: telemetry.lastTrade,
+        quoteCount60s: telemetry.quoteCount60s,
+        tradeCount60s: telemetry.tradeCount60s,
+        totalQuoteEvents: telemetry.totalQuoteEvents,
+        totalTradeEvents: telemetry.totalTradeEvents,
+        lastTickReceivedAtMs: latestTickMs,
+        lastTickReceivedIso: latestTickMs ? new Date(latestTickMs).toISOString() : null,
+        lastQuoteReceiptMs: telemetry.lastQuoteReceiptMs,
+        lastSourceTimestampMs: telemetry.lastSourceTimestampMs,
+        lastSourceTimestampIso: telemetry.lastSourceTimestampMs
+          ? new Date(telemetry.lastSourceTimestampMs).toISOString()
+          : null,
+        lastGenuineSourceEventAgeMs: telemetry.lastGenuineSourceEventAgeMs,
+        lastProcessedAtMs: telemetry.lastProcessedAtMs,
+        providerToBackendDelayMs: telemetry.lastProviderToBackendDelayMs,
+        backendProcessingDelayMs: telemetry.lastBackendProcessingDelayMs,
+        dataAgeMs: telemetry.lastDataAgeMs,
+        heartbeatAtMs: telemetry.heartbeatAtMs,
+        heartbeatAgeMs: telemetry.heartbeatAgeMs,
+        ticksLast60s: telemetry.ticksLast60s,
+        missingHistoricalIntervals: telemetry.missingHistoricalIntervals,
+        candleOrderingValid: telemetry.candleOrderingValid,
+        duplicateCandlesRemoved: telemetry.duplicateCandlesRemoved,
+        rejectedDuplicates: telemetry.rejectedDuplicates,
+        rejectedOutOfOrder: telemetry.rejectedOutOfOrder,
+        rejectedInvalid: telemetry.rejectedInvalid,
+        reconciliation: telemetry.reconciliation,
+        latestBar,
+        latestBarTimeIso: latestBar ? new Date(latestBar.time * 1000).toISOString() : null,
+        latestBarTimeNy: latestBar ? formatNyDateTime(latestBar.time * 1000) : null,
+        expectedBucketTimeIso: new Date(expectedBucketSec * 1000).toISOString(),
+        expectedBucketTimeNy: formatNyDateTime(expectedBucketSec * 1000),
+        bucketAligned: latestBar ? latestBar.time === expectedBucketSec : false,
+      });
+    }
 
     const anyBridge = instrumentDiagnostics.some((d) => d.exnessBridgeConnected);
     res.json({
@@ -806,6 +844,7 @@ async function startServer() {
       chartObservationActive: marketFeedHub.isChartObservationEnabled(),
       upstreamConnected: marketFeedHub.isUpstreamConnected(),
       oandaStatus: oandaClient.getStatusSummary(),
+      binanceProxyCircuitBreaker: marketFeedHub.getBinanceCircuitBreakerStatus(nowMs),
       thresholds: getFeedThresholds(),
       exnessBridgeEnvDetected: getBridgeRequirements().bridgeEndpointConfigured,
       exnessBridgeConfigured: getBridgeRequirements().bridgeConfigured,
@@ -952,8 +991,24 @@ async function startServer() {
         annotations,
       });
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Unable to retrieve upstream market bars.';
-      res.status(502).json({ error: msg });
+      if (err instanceof UpstreamMarketDataError) {
+        return res.status(err.toHttpStatus()).json({
+          error: err.message,
+          errorCode: err.code,
+          upstreamError: err.toMetadata(),
+          instrumentId: String(req.query.instrumentId || 'inst-gold'),
+          timeframe: String(req.query.timeframe || 'M15'),
+        });
+      }
+      const msg = sanitizeUpstreamErrorMessage(
+        err instanceof Error ? err.message : null,
+        'Unable to retrieve upstream market bars.'
+      );
+      res.status(502).json({
+        error: msg,
+        errorCode: 'UPSTREAM_UNAVAILABLE',
+        upstreamError: null,
+      });
     }
   });
 
@@ -1293,6 +1348,95 @@ async function startServer() {
       ok: true,
       connections: buildLiveBrokerConnectionsPayload(state),
       account: hydrateLiveStateSnapshot(state).account,
+    });
+  });
+
+  // Exness Direct Native Trader API — Strictly Read-Only DEMO Endpoints
+  app.get('/api/exness-direct/status', requireOwnerAuth, (_req, res) => {
+    const state = loadState();
+    const controls = ensureEnvironmentControls(state);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json(
+      exnessDirectClient.getStatusSnapshot({
+        realLocked: controls.realStatus !== 'OPEN',
+        realTradingAuthorized: controls.realTradingAuthorized,
+      })
+    );
+  });
+
+  app.post('/api/exness-direct/verify', requireOwnerAuth, requireCookieCsrf, async (req, res) => {
+    const clientKey = `exness-direct-verify:${req.ip || 'unknown'}`;
+    if (!exnessDirectVerifyRateLimiter(clientKey)) {
+      return res.status(429).json({
+        error: 'Too many Exness Direct verification attempts. Please wait a minute and retry.',
+      });
+    }
+
+    const state = loadState();
+    const controls = ensureEnvironmentControls(state);
+    const safety = {
+      realLocked: controls.realStatus !== 'OPEN',
+      realTradingAuthorized: controls.realTradingAuthorized,
+    };
+
+    const result = await exnessDirectClient.connectAndVerify(safety);
+    const snap = result.statusSnapshot;
+
+    // Strictly masked audit entry — never logs API keys, private keys, signatures, or raw HTML
+    appendAudit(
+      state,
+      'SYSTEM',
+      result.ok
+        ? 'EXNESS_DIRECT_VERIFIED'
+        : snap.status === 'BLOCKED'
+          ? 'EXNESS_DIRECT_BLOCKED'
+          : 'EXNESS_DIRECT_CHECK_FAILED',
+      result.ok
+        ? `Verified read-only Exness Direct DEMO account (${snap.maskedAccountId ?? 'masked'}) via ${snap.accessPointHost ?? 'discovered access point'}. Instruments: ${snap.availableInstrumentsCount ?? 'unavailable'}. REAL remains LOCKED.`
+        : `Exness Direct read-only check (${snap.statusLabel}): ${snap.errorMessage ?? snap.errorCode ?? 'unavailable'}`
+    );
+    saveState(state);
+
+    res.setHeader('Cache-Control', 'no-store');
+    const httpStatus = result.ok
+      ? 200
+      : snap.errorCode === 'RATE_LIMITED'
+        ? 429
+        : snap.errorCode === 'AUTH_FAILED'
+          ? 401
+          : snap.status === 'BLOCKED'
+            ? 403
+            : snap.status === 'GATEWAY_NOT_CONFIGURED' || snap.status === 'NOT_CONFIGURED'
+              ? 400
+              : 502;
+
+    return res.status(httpStatus).json({
+      ok: result.ok,
+      snapshot: snap,
+    });
+  });
+
+  app.post('/api/exness-direct/disconnect', requireOwnerAuth, requireCookieCsrf, (_req, res) => {
+    const state = loadState();
+    const controls = ensureEnvironmentControls(state);
+    exnessDirectClient.disconnect();
+    const snap = exnessDirectClient.getStatusSnapshot({
+      realLocked: controls.realStatus !== 'OPEN',
+      realTradingAuthorized: controls.realTradingAuthorized,
+    });
+
+    appendAudit(
+      state,
+      'SYSTEM',
+      'EXNESS_DIRECT_DISCONNECTED',
+      `Cleared runtime Exness Direct read-only session (${snap.maskedAccountId ?? 'none'}). REAL remains LOCKED.`
+    );
+    saveState(state);
+
+    res.setHeader('Cache-Control', 'no-store');
+    return res.json({
+      ok: true,
+      snapshot: snap,
     });
   });
 
@@ -2456,6 +2600,9 @@ async function startServer() {
   } else {
     const distPath = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distPath));
+    app.all('/api/*', (_req, res) => {
+      res.status(404).json({ error: 'API route not found.' });
+    });
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
     });
@@ -2544,6 +2691,10 @@ async function startServer() {
             oandaStatus: telemetry.oandaStatus,
             serverTimeMs: Date.now(),
             status: telemetry.feedStatus,
+            reason:
+              telemetry.feedStatus === 'DISCONNECTED' && telemetry.lastUpstreamError?.message
+                ? telemetry.lastUpstreamError.message
+                : undefined,
             lastSeq: marketFeedHub.getLastSeq(inst.id),
             lastTickReceivedAtMs: telemetry.lastTickReceivedAtMs,
             lastQuoteReceiptMs: telemetry.lastQuoteReceiptMs,

@@ -38,7 +38,16 @@ import type {
   MarketWsServerMessage,
   OandaStatusSummary,
   Timeframe,
+  UpstreamErrorMetadata,
 } from '../types/cabnexa';
+import {
+  applyChartFetchFailure,
+  applyChartFetchSuccess,
+  deriveFeedUnavailableView,
+  extractUpstreamErrorFromPayload,
+  formatFeedStatusLabel,
+  sanitizeValidChartBars,
+} from '../utils/chartFeedState';
 import type {
   ChartDrawing,
   DrawingPoint,
@@ -202,6 +211,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
   const [marketData, setMarketData] = useState<MarketDataResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [upstreamError, setUpstreamError] = useState<UpstreamErrorMetadata | null>(null);
 
   const [activeCandle, setActiveCandle] = useState<CandleBar | null>(null);
   const [inspectedBar, setInspectedBar] = useState<CandleBar | null>(null);
@@ -662,10 +672,12 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
       }
       priceLinesRef.current = [];
 
+      const sortedAnnotations = [...annotations].sort((a, b) => a.cabTime - b.cabTime);
+
       if (markersPluginRef.current) {
         markersPluginRef.current.setMarkers(
           visible
-            ? annotations.map((ann) => ({
+            ? sortedAnnotations.map((ann) => ({
                 time: ann.cabTime as UTCTimestamp,
                 position: 'belowBar' as const,
                 color: '#D97706',
@@ -676,9 +688,9 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
         );
       }
 
-      if (!visible || annotations.length === 0) return;
+      if (!visible || sortedAnnotations.length === 0) return;
 
-      const latestAnn = annotations[annotations.length - 1];
+      const latestAnn = sortedAnnotations[sortedAnnotations.length - 1];
       const createdLines: IPriceLine[] = [
         candleSeries.createPriceLine({
           price: latestAnn.cabHigh,
@@ -855,11 +867,12 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
         },
       });
 
-      barsRef.current = data.bars.map((b) => ({ ...b }));
+      const validBars = sanitizeValidChartBars(data.bars);
+      barsRef.current = validBars;
       lastSeqRef.current = data.lastSeq ?? 0;
 
       candleSeries.setData(
-        data.bars.map((b) => ({
+        validBars.map((b) => ({
           time: b.time as UTCTimestamp,
           open: b.open,
           high: b.high,
@@ -869,7 +882,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
       );
 
       volumeSeries.setData(
-        data.bars.map((b) => ({
+        validBars.map((b) => ({
           time: b.time as UTCTimestamp,
           value: b.volume,
           color: b.isCabCandidate
@@ -1088,6 +1101,11 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
         };
       }
 
+      if (!Number.isFinite(tick.mid) || tick.mid <= 0) {
+        scheduleUiFlush();
+        return;
+      }
+
       const tfSec = TIMEFRAME_SECONDS[timeframeRef.current];
       const tickSec = Math.floor(tick.sourceTimestampMs / 1000);
       const bucketTime = Math.floor(tickSec / tfSec) * tfSec;
@@ -1169,25 +1187,29 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
       const candleSeries = candleSeriesRef.current;
       const volumeSeries = volumeSeriesRef.current;
 
-      if (candleSeries) {
-        candleSeries.update({
-          time: updatedBar.time as UTCTimestamp,
-          open: updatedBar.open,
-          high: updatedBar.high,
-          low: updatedBar.low,
-          close: updatedBar.close,
-        });
-      }
+      try {
+        if (candleSeries) {
+          candleSeries.update({
+            time: updatedBar.time as UTCTimestamp,
+            open: updatedBar.open,
+            high: updatedBar.high,
+            low: updatedBar.low,
+            close: updatedBar.close,
+          });
+        }
 
-      if (volumeSeries) {
-        volumeSeries.update({
-          time: updatedBar.time as UTCTimestamp,
-          value: updatedBar.volume,
-          color:
-            updatedBar.close >= updatedBar.open
-              ? 'rgba(22, 163, 74, 0.45)'
-              : 'rgba(220, 38, 38, 0.45)',
-        });
+        if (volumeSeries) {
+          volumeSeries.update({
+            time: updatedBar.time as UTCTimestamp,
+            value: updatedBar.volume,
+            color:
+              updatedBar.close >= updatedBar.open
+                ? 'rgba(22, 163, 74, 0.45)'
+                : 'rgba(220, 38, 38, 0.45)',
+          });
+        }
+      } catch {
+        // Ignore transient out-of-range series updates while chart is switching/rebuilding
       }
 
       drawingPrimitiveRef.current?.updateState({ bars: barsRef.current });
@@ -1196,6 +1218,29 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
     },
     [scheduleUiFlush, updateLiveQuoteLines]
   );
+
+  const clearDisplayedChartData = useCallback(() => {
+    barsRef.current = [];
+    setMarketData(null);
+    setActiveCandle(null);
+    setInspectedBar(null);
+    setLiveQuote(null);
+    setLastTradeSnap(null);
+    setTickStream([]);
+    try {
+      candleSeriesRef.current?.setData([]);
+    } catch {
+      // Ignore if disposed
+    }
+    try {
+      volumeSeriesRef.current?.setData([]);
+    } catch {
+      // Ignore if disposed
+    }
+    applyAnnotationsToSeries([], false);
+    removeLiveQuoteLines();
+    drawingPrimitiveRef.current?.updateState({ bars: [] });
+  }, [applyAnnotationsToSeries, removeLiveQuoteLines]);
 
   const fetchMarketData = useCallback(
     async (instId: string, tf: Timeframe, options?: { silent?: boolean; fit?: boolean }) => {
@@ -1206,14 +1251,63 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
         setLoading(true);
       }
       setError(null);
+      setUpstreamError(null);
       try {
         const res = await fetch(
           `/api/market-data?instrumentId=${encodeURIComponent(instId)}&timeframe=${encodeURIComponent(tf)}`
         );
-        const data = (await res.json()) as MarketDataResponse & { error?: string };
-        if (!res.ok) {
-          throw new Error(data.error || 'Failed to load market data.');
+        let rawPayload: unknown = null;
+        try {
+          rawPayload = await res.json();
+        } catch {
+          rawPayload = null;
         }
+        if (!res.ok) {
+          const parsedErr = extractUpstreamErrorFromPayload(rawPayload, res.status);
+          if (requestId === fetchRequestIdRef.current) {
+            const failed = applyChartFetchFailure({
+              previous: barsRef.current.length > 0 ? { validated: true, bars: barsRef.current } : null,
+              message: parsedErr.message,
+              upstreamError: parsedErr.upstreamError,
+            });
+            clearDisplayedChartData();
+            setError(failed.error);
+            setUpstreamError(failed.upstreamError);
+            setFeedStatus('DISCONNECTED');
+            setFeedStatusReason(
+              parsedErr.upstreamError?.message ?? parsedErr.message
+            );
+            setLoading(false);
+            syncingRef.current = false;
+            pendingTicksRef.current = [];
+          }
+          return;
+        }
+
+        if (
+          !rawPayload ||
+          typeof rawPayload !== 'object' ||
+          !Array.isArray((rawPayload as Partial<MarketDataResponse>).bars)
+        ) {
+          if (requestId === fetchRequestIdRef.current) {
+            const failed = applyChartFetchFailure({
+              previous: barsRef.current.length > 0 ? { validated: true, bars: barsRef.current } : null,
+              message: 'Received an unexpected or non-JSON market data response.',
+              upstreamError: null,
+            });
+            clearDisplayedChartData();
+            setError(failed.error);
+            setUpstreamError(failed.upstreamError);
+            setFeedStatus('DISCONNECTED');
+            setFeedStatusReason(failed.error ?? 'Unexpected market data response');
+            setLoading(false);
+            syncingRef.current = false;
+            pendingTicksRef.current = [];
+          }
+          return;
+        }
+
+        const data = rawPayload as MarketDataResponse;
 
         if (
           requestId !== fetchRequestIdRef.current ||
@@ -1241,7 +1335,10 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
         setEditFreshMs(String(freshMs));
         setEditDelayedMs(String(delayedMs));
         setEditDisconnectMs(String(disconnectMs));
-        setMarketData(data);
+        const nextSuccess = applyChartFetchSuccess(data);
+        setMarketData(nextSuccess.marketData);
+        setError(nextSuccess.error);
+        setUpstreamError(nextSuccess.upstreamError);
 
         const lastBar = data.bars[data.bars.length - 1] ?? null;
         setActiveCandle(lastBar ? { ...lastBar } : null);
@@ -1360,7 +1457,17 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
         if (requestId === fetchRequestIdRef.current) {
           syncingRef.current = false;
           pendingTicksRef.current = [];
-          setError(e instanceof Error ? e.message : 'Unable to fetch market data.');
+          const msg = e instanceof Error ? e.message : 'Unable to fetch market data.';
+          const failed = applyChartFetchFailure({
+            previous: barsRef.current.length > 0 ? { validated: true, bars: barsRef.current } : null,
+            message: msg,
+            upstreamError: null,
+          });
+          clearDisplayedChartData();
+          setError(failed.error);
+          setUpstreamError(failed.upstreamError);
+          setFeedStatus('DISCONNECTED');
+          setFeedStatusReason(msg);
         }
       } finally {
         if (!options?.silent && requestId === fetchRequestIdRef.current) {
@@ -1368,7 +1475,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
         }
       }
     },
-    [handleIncomingTick, syncSeriesData]
+    [clearDisplayedChartData, handleIncomingTick, syncSeriesData]
   );
 
   // Initial & instrument/timeframe change fetch
@@ -1379,7 +1486,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
   }, [selectedInstrumentId, timeframe, fetchMarketData]);
 
   // Create chart instance + attach DrawingPrimitive + attach Pointer Interaction Layer
-  const isChartReady = Boolean(marketData?.validated);
+  const isChartReady = Boolean(marketData?.validated && marketData.bars.length > 0);
   useEffect(() => {
     if (!isChartReady || !chartContainerRef.current) {
       return;
@@ -1388,102 +1495,124 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
     const container = chartContainerRef.current;
     const isDark = theme === 'dark';
 
-    const chart = createChart(container, {
-      width: Math.max(300, container.clientWidth),
-      height: Math.max(380, container.clientHeight || 480),
-      layout: {
-        background: {
-          type: ColorType.Solid,
-          color: isDark ? '#0F1521' : '#FFFFFF',
+    let chart: IChartApi | null = null;
+    try {
+      chart = createChart(container, {
+        width: Math.max(300, container.clientWidth),
+        height: Math.max(380, container.clientHeight || 480),
+        layout: {
+          background: {
+            type: ColorType.Solid,
+            color: isDark ? '#0F1521' : '#FFFFFF',
+          },
+          textColor: isDark ? '#94A3B8' : '#475569',
+          fontFamily: '"IBM Plex Mono", monospace',
+          fontSize: 11,
         },
-        textColor: isDark ? '#94A3B8' : '#475569',
-        fontFamily: '"IBM Plex Mono", monospace',
-        fontSize: 11,
-      },
-      grid: {
-        vertLines: {
-          color: isDark ? 'rgba(30, 41, 59, 0.55)' : 'rgba(226, 232, 240, 0.7)',
+        grid: {
+          vertLines: {
+            color: isDark ? 'rgba(30, 41, 59, 0.55)' : 'rgba(226, 232, 240, 0.7)',
+          },
+          horzLines: {
+            color: isDark ? 'rgba(30, 41, 59, 0.55)' : 'rgba(226, 232, 240, 0.7)',
+          },
         },
-        horzLines: {
-          color: isDark ? 'rgba(30, 41, 59, 0.55)' : 'rgba(226, 232, 240, 0.7)',
+        crosshair: {
+          mode: CrosshairMode.Normal,
         },
-      },
-      crosshair: {
-        mode: CrosshairMode.Normal,
-      },
-      localization: {
-        timeFormatter: (time: number) => formatChartCrosshairNy(Number(time)),
-      },
-      rightPriceScale: {
-        borderColor: isDark ? '#1E293B' : '#CBD5E1',
-      },
-      timeScale: {
-        borderColor: isDark ? '#1E293B' : '#CBD5E1',
-        timeVisible: true,
-        secondsVisible: timeframeRef.current === 'M1',
-        rightOffset: 12,
-        tickMarkFormatter: (time: number) =>
-          formatChartAxisTickNy(Number(time), timeframeRef.current === 'M1'),
-      },
-    });
+        localization: {
+          timeFormatter: (time: number) => formatChartCrosshairNy(Number(time)),
+        },
+        rightPriceScale: {
+          borderColor: isDark ? '#1E293B' : '#CBD5E1',
+        },
+        timeScale: {
+          borderColor: isDark ? '#1E293B' : '#CBD5E1',
+          timeVisible: true,
+          secondsVisible: timeframeRef.current === 'M1',
+          rightOffset: 12,
+          tickMarkFormatter: (time: number) =>
+            formatChartAxisTickNy(Number(time), timeframeRef.current === 'M1'),
+        },
+      });
 
-    const initialPrecision = getPriceDecimalsCount(activeInstRef.current, providerTypeRef.current);
-    const candleSeries = chart.addSeries(CandlestickSeries, {
-      upColor: '#16A34A',
-      downColor: '#DC2626',
-      borderVisible: false,
-      wickUpColor: '#16A34A',
-      wickDownColor: '#DC2626',
-      lastValueVisible: true,
-      priceLineVisible: true,
-      priceFormat: {
-        type: 'price',
-        precision: initialPrecision,
-        minMove: getPriceMinMove(initialPrecision),
-      },
-    });
+      const initialPrecision = getPriceDecimalsCount(activeInstRef.current, providerTypeRef.current);
+      const candleSeries = chart.addSeries(CandlestickSeries, {
+        upColor: '#16A34A',
+        downColor: '#DC2626',
+        borderVisible: false,
+        wickUpColor: '#16A34A',
+        wickDownColor: '#DC2626',
+        lastValueVisible: true,
+        priceLineVisible: true,
+        priceFormat: {
+          type: 'price',
+          precision: initialPrecision,
+          minMove: getPriceMinMove(initialPrecision),
+        },
+      });
 
-    candleSeries.priceScale().applyOptions({
-      scaleMargins: {
-        top: 0.06,
-        bottom: 0.25,
-      },
-    });
+      candleSeries.priceScale().applyOptions({
+        scaleMargins: {
+          top: 0.06,
+          bottom: 0.25,
+        },
+      });
 
-    const volumeSeries = chart.addSeries(HistogramSeries, {
-      priceFormat: { type: 'volume' },
-      priceScaleId: '',
-    });
+      const volumeSeries = chart.addSeries(HistogramSeries, {
+        priceFormat: { type: 'volume' },
+        priceScaleId: '',
+      });
 
-    volumeSeries.priceScale().applyOptions({
-      scaleMargins: {
-        top: 0.78,
-        bottom: 0,
-      },
-    });
+      volumeSeries.priceScale().applyOptions({
+        scaleMargins: {
+          top: 0.78,
+          bottom: 0,
+        },
+      });
 
-    const markersPlugin = createSeriesMarkers(candleSeries, []);
-    const drawingPrimitive = new ChartDrawingPrimitive({
-      drawings: drawingsRef.current,
-      draftDrawing: draftDrawingRef.current,
-      selectedId: selectedDrawingIdRef.current,
-      hideAll: false,
-      bars: barsRef.current,
-      timeframeSec: TIMEFRAME_SECONDS[timeframeRef.current],
-      priceDecimals: activeDecimals,
-      theme: isDark ? 'dark' : 'light',
-      magnetSnapPoint: null,
-    });
-    candleSeries.attachPrimitive(drawingPrimitive);
+      const markersPlugin = createSeriesMarkers(candleSeries, []);
+      const drawingPrimitive = new ChartDrawingPrimitive({
+        drawings: drawingsRef.current,
+        draftDrawing: draftDrawingRef.current,
+        selectedId: selectedDrawingIdRef.current,
+        hideAll: false,
+        bars: barsRef.current,
+        timeframeSec: TIMEFRAME_SECONDS[timeframeRef.current],
+        priceDecimals: activeDecimals,
+        theme: isDark ? 'dark' : 'light',
+        magnetSnapPoint: null,
+      });
+      candleSeries.attachPrimitive(drawingPrimitive);
 
-    chartApiRef.current = chart;
-    candleSeriesRef.current = candleSeries;
-    volumeSeriesRef.current = volumeSeries;
-    markersPluginRef.current = markersPlugin;
-    drawingPrimitiveRef.current = drawingPrimitive;
+      chartApiRef.current = chart;
+      candleSeriesRef.current = candleSeries;
+      volumeSeriesRef.current = volumeSeries;
+      markersPluginRef.current = markersPlugin;
+      drawingPrimitiveRef.current = drawingPrimitive;
 
-    if (marketData && marketData.validated) {
-      syncSeriesData(marketData, true);
+      if (marketData && marketData.validated) {
+        syncSeriesData(marketData, true);
+      }
+    } catch (chartInitErr) {
+      if (chart) {
+        try {
+          chart.remove();
+        } catch {
+          // ignore
+        }
+      }
+      chartApiRef.current = null;
+      candleSeriesRef.current = null;
+      volumeSeriesRef.current = null;
+      markersPluginRef.current = null;
+      drawingPrimitiveRef.current = null;
+      setError(
+        chartInitErr instanceof Error
+          ? `Chart renderer failed to initialize: ${chartInitErr.message}`
+          : 'Chart renderer failed to initialize.'
+      );
+      return;
     }
 
     chart.subscribeCrosshairMove((param) => {
@@ -1766,7 +1895,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const { width, height } = entry.contentRect;
-        if (chartApiRef.current && width > 50 && height > 100) {
+        if (chartApiRef.current && width > 0 && height > 0) {
           chartApiRef.current.applyOptions({
             width: Math.floor(width),
             height: Math.floor(height),
@@ -1776,7 +1905,17 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
     });
     resizeObserver.observe(container);
 
+    const rafResizeId = window.requestAnimationFrame(() => {
+      if (chartApiRef.current && container.clientWidth > 0 && container.clientHeight > 0) {
+        chartApiRef.current.applyOptions({
+          width: Math.floor(container.clientWidth),
+          height: Math.floor(container.clientHeight),
+        });
+      }
+    });
+
     return () => {
+      window.cancelAnimationFrame(rafResizeId);
       resizeObserver.disconnect();
       container.removeEventListener('mousedown', handleMouseDown, true);
       window.removeEventListener('mousemove', handleMouseMove);
@@ -1797,7 +1936,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
       drawingPrimitiveRef.current = null;
       candleSeriesRef.current = null;
       volumeSeriesRef.current = null;
-      chart.remove();
+      chart?.remove();
       chartApiRef.current = null;
     };
     // Intentionally only mount/dispose when validated status flips
@@ -1968,11 +2107,13 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
             setExnessBridgeConnected(msg.exnessBridgeConnected);
             setFeedStatus(msg.status);
             setFeedStatusReason(
-              msg.status === 'FRESH'
-                ? undefined
-                : msg.lastSourceTimestampMs
-                  ? `Genuine age ${Math.max(0, Math.round(msg.serverTimeMs - msg.lastSourceTimestampMs))}ms`
-                  : 'Awaiting genuine source trade/price update'
+              msg.reason
+                ? msg.reason
+                : msg.status === 'FRESH'
+                  ? undefined
+                  : msg.lastSourceTimestampMs
+                    ? `Genuine age ${Math.max(0, Math.round(msg.serverTimeMs - msg.lastSourceTimestampMs))}ms`
+                    : 'Awaiting genuine source trade/price update'
             );
           } else if (msg.type === 'feed:status') {
             if (msg.oandaStatus) {
@@ -2536,7 +2677,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
           <div className="flex items-center gap-3 truncate">
             <span className="text-xs text-slate-500 font-sans uppercase font-medium">Row 6 · Health</span>
             <span className={`font-bold ${statusColorClass}`}>
-              {isProxyData ? 'PROXY FEED' : 'FEED'}: {feedStatus}
+              {isProxyData ? 'PROXY FEED' : 'FEED'}: {formatFeedStatusLabel(feedStatus)}
             </span>
             <span aria-hidden="true">|</span>
             <span>
@@ -2633,7 +2774,7 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
       </div>
       )}
 
-      {error && (
+      {error && marketData && marketData.bars.length > 0 && (
         <div className="p-3 rounded-lg border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
           {error}
         </div>
@@ -2715,20 +2856,20 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
                   )}
 
                   <div className="flex items-center gap-2 text-[11px]">
-                    {feedStatus !== 'FRESH' && (
-                      <span
-                        title={feedStatusReason}
-                        className={`px-1.5 py-0.5 rounded font-semibold ${
-                          feedStatus === 'DISCONNECTED'
+                    <span
+                      title={feedStatusReason}
+                      className={`px-1.5 py-0.5 rounded font-semibold ${
+                        feedStatus === 'FRESH'
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30'
+                          : feedStatus === 'DISCONNECTED'
                             ? 'bg-red-500/15 text-red-600 dark:text-red-400 border border-red-500/30'
                             : feedStatus === 'STALE'
                               ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border border-amber-500/30'
                               : 'bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        {feedStatus}
-                      </span>
-                    )}
+                      }`}
+                    >
+                      {formatFeedStatusLabel(feedStatus)}
+                    </span>
                     {marketData && marketData.dataGaps > 0 && (
                       <span className="text-amber-600 dark:text-amber-400 font-semibold">
                         {marketData.dataGaps} Missing Intervals
@@ -2836,8 +2977,8 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
                 />
 
                 <div
-                  className={`relative flex-1 min-w-0 ${
-                    activeTool !== 'select' ? 'cursor-crosshair' : 'cursor-default'
+                  className={`relative flex-1 min-w-0 h-full min-h-0 overflow-hidden ${
+                    activeTool !== 'select' && isChartReady ? 'cursor-crosshair' : 'cursor-default'
                   }`}
                 >
                   {loading && !marketData && (
@@ -2845,9 +2986,85 @@ export const LiveChartsView: React.FC<LiveChartsViewProps> = ({
                       Loading OHLCV & Volume Series...
                     </div>
                   )}
+                  {(() => {
+                    const unavailableView = deriveFeedUnavailableView({
+                      loading,
+                      validated: marketData ? marketData.validated : null,
+                      barCount: marketData?.bars.length ?? 0,
+                      error,
+                      upstreamError:
+                        upstreamError ?? marketData?.telemetry?.lastUpstreamError ?? null,
+                      instrumentLabel: activeInst?.requestedLabel ?? selectedInstrumentId,
+                    });
+                    if (!unavailableView.visible) return null;
+                    const isRestricted = unavailableView.severity === 'restricted';
+                    return (
+                      <div
+                        data-testid="chart-feed-unavailable"
+                        className="absolute inset-0 overflow-y-auto flex items-center justify-center p-6 bg-slate-50/90 dark:bg-[#0B101B]/95"
+                      >
+                        <div className="my-auto max-w-lg w-full rounded-xl border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#111827] p-6 text-center space-y-4 shadow-sm">
+                          <div
+                            className={`mx-auto w-11 h-11 rounded-full flex items-center justify-center ${
+                              isRestricted
+                                ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                : 'bg-red-500/15 text-red-600 dark:text-red-400'
+                            }`}
+                          >
+                            {isRestricted ? (
+                              <ShieldAlert className="w-5 h-5" />
+                            ) : (
+                              <AlertTriangle className="w-5 h-5" />
+                            )}
+                          </div>
+                          <div className="space-y-1.5">
+                            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                              {unavailableView.title}
+                            </h3>
+                            <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                              {unavailableView.summary}
+                            </p>
+                          </div>
+                          <div className="rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 px-3.5 py-2.5 text-left text-[11px] font-mono text-slate-600 dark:text-slate-300 space-y-1">
+                            {unavailableView.providerLabel && (
+                              <div>Provider: {unavailableView.providerLabel}</div>
+                            )}
+                            {unavailableView.symbol && (
+                              <div>Symbol: {unavailableView.symbol}</div>
+                            )}
+                            {unavailableView.httpStatus !== null && (
+                              <div>HTTP Status: {unavailableView.httpStatus}</div>
+                            )}
+                            {unavailableView.circuitOpen && unavailableView.retryAtIso && (
+                              <div>Cooldown Active Until: {unavailableView.retryAtIso}</div>
+                            )}
+                            <div className="pt-1 text-slate-700 dark:text-slate-200 font-sans">
+                              {unavailableView.remediation}
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-center gap-2 pt-1">
+                            <button
+                              type="button"
+                              disabled={loading}
+                              onClick={() =>
+                                fetchMarketData(selectedInstrumentId, timeframe, {
+                                  silent: false,
+                                  fit: true,
+                                })
+                              }
+                              className="px-3.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-1.5"
+                            >
+                              <RotateCcw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                              {loading ? 'Retrying...' : 'Retry Feed'}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <div
                     ref={chartContainerRef}
-                    className={`w-full h-full ${loading && !marketData ? 'hidden' : 'block'}`}
+                    className={`absolute inset-0 ${isChartReady ? 'block' : 'hidden'}`}
                   />
                 </div>
               </div>

@@ -1051,13 +1051,11 @@ class MarketDataFeedHub extends EventEmitter {
   }
 
   private async initializeProviders(): Promise<void> {
-    const requestedOandaSymbols = Array.from(this.oandaSymbolToInstIds.keys());
-    await oandaClient.initializeAndConnect(requestedOandaSymbols);
-
-    const needProxy = this.doesAnyActiveInstrumentNeedProxy();
-    if (needProxy) {
-      this.connectBinanceProxyStream();
-    }
+    // CABNEXA chart policy: never start OANDA or Binance as an implicit fallback.
+    // Chart candles must come from the authenticated Exness MT5 DEMO bridge.
+    // Until that bridge streams genuine ticks, the chart remains UNAVAILABLE
+    // rather than displaying proxy or simulated market prices.
+    return;
   }
 
   private doesAnyActiveInstrumentNeedProxy(): boolean {
@@ -2645,6 +2643,20 @@ class MarketDataFeedHub extends EventEmitter {
     if (instrument.status !== 'Active' || !isChecklistComplete(instrument)) {
       return [];
     }
+
+    // Do not fetch OANDA or public-exchange proxy candles for CABNEXA charts.
+    // The MT5 bridge currently supplies genuine DEMO ticks; these are aggregated
+    // locally into candles. Historical backfill is intentionally unavailable
+    // until a verified Exness-native history route is implemented.
+    if (!feed.exnessBridgeActive) {
+      return feed.barsByTf.get(timeframe)?.slice(-limit) ?? [];
+    }
+    const cachedExnessBars = feed.barsByTf.get(timeframe);
+    if (cachedExnessBars?.length) {
+      computeNormalizedRelativeVolume(cachedExnessBars, timeframe);
+      return cachedExnessBars.slice(-limit);
+    }
+    return [];
 
     const useOanda = this.shouldUseOandaForFeed(feed);
     const tfSec = TIMEFRAME_SECONDS[timeframe];

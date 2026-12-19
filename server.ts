@@ -1333,6 +1333,7 @@ async function startServer() {
     const disconnected = await disconnectExnessMt5(env);
 
     if (env === 'DEMO') {
+      stopLocalDemoTerminalSession();
       marketFeedHub.deactivateExnessBridge();
       state.account.connected = false;
       state.account.exnessBridgeConnected = false;

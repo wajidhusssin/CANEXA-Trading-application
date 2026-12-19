@@ -1234,7 +1234,14 @@ async function startServer() {
       ok: true,
       environment: 'DEMO',
       sessionId: created.sessionId,
-      message: 'Session created. Attach the CABNEXA DEMO EA to the matching Exness MT5 DEMO chart to begin heartbeat and tick streaming.',
+      instruments: state.instruments
+        .filter((instrument) => instrument.status === 'Active' && instrument.brokerSymbol && instrument.brokerSymbol !== 'UNCONFIRMED')
+        .map((instrument) => ({
+          instrumentId: instrument.id,
+          requestedLabel: instrument.requestedLabel,
+          brokerSymbol: instrument.brokerSymbol,
+        })),
+      message: 'Session created. Attach the CABNEXA DEMO EA to each matching Exness MT5 DEMO chart to begin heartbeat and tick streaming.',
       realTradingAuthorized: false,
     });
   });

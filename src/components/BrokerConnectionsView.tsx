@@ -53,6 +53,7 @@ export const BrokerConnectionsView: React.FC<BrokerConnectionsViewProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [creatingTerminalSession, setCreatingTerminalSession] = useState(false);
   const [terminalSessionId, setTerminalSessionId] = useState<string | null>(null);
+  const [terminalInstruments, setTerminalInstruments] = useState<Array<{ instrumentId: string; requestedLabel: string; brokerSymbol: string }>>([]);
   const [ownerAuthState, setOwnerAuthState] = useState<
     'CHECKING' | 'UNCONFIGURED' | 'LOCKED' | 'AUTHENTICATED'
   >('CHECKING');
@@ -200,7 +201,7 @@ export const BrokerConnectionsView: React.FC<BrokerConnectionsViewProps> = ({
         credentials: 'same-origin',
         body: JSON.stringify({ environment: 'DEMO' }),
       });
-      const data = (await res.json()) as { ok?: boolean; sessionId?: string; error?: string; missingInfrastructure?: string[] };
+      const data = (await res.json()) as { ok?: boolean; sessionId?: string; instruments?: Array<{ instrumentId: string; requestedLabel: string; brokerSymbol: string }>; error?: string; missingInfrastructure?: string[] };
       if (!res.ok || !data.ok || !data.sessionId) {
         setFeedback({
           kind: 'error',
@@ -210,6 +211,7 @@ export const BrokerConnectionsView: React.FC<BrokerConnectionsViewProps> = ({
         return;
       }
       setTerminalSessionId(data.sessionId);
+      setTerminalInstruments(data.instruments ?? []);
       setSelectedEnv('DEMO');
       setFeedback({
         kind: 'success',
@@ -515,16 +517,33 @@ export const BrokerConnectionsView: React.FC<BrokerConnectionsViewProps> = ({
           <p className="text-xs text-amber-700 dark:text-amber-300">Select DEMO to create a terminal session. REAL ingestion is disabled.</p>
         )}
         {terminalSessionId && (
-          <div className="space-y-2">
-            <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">One-time DEMO Session ID — copy into the MT5 EA inputs</label>
-            <textarea readOnly value={terminalSessionId} rows={2} className="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px] font-mono text-slate-900 dark:text-slate-100 break-all" />
-            <button
-              type="button"
-              onClick={() => void navigator.clipboard.writeText(terminalSessionId)}
-              className="px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
-            >
-              Copy Session ID
-            </button>
+          <div className="space-y-3">
+            <div className="space-y-2">
+              <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-300">One-time DEMO Session ID — copy into the MT5 EA inputs</label>
+              <textarea readOnly value={terminalSessionId} rows={2} className="w-full p-2 rounded border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px] font-mono text-slate-900 dark:text-slate-100 break-all" />
+              <button
+                type="button"
+                onClick={() => void navigator.clipboard.writeText(terminalSessionId)}
+                className="px-3 py-1.5 rounded border border-slate-300 dark:border-slate-700 text-xs text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800"
+              >
+                Copy Session ID
+              </button>
+            </div>
+            <div className="overflow-x-auto">
+              <div className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 mb-1">Active instrument mappings — use exact values in each EA instance</div>
+              <table className="w-full text-left text-[11px] border-collapse">
+                <thead><tr className="text-slate-500 border-b border-slate-200 dark:border-slate-700"><th className="py-1 pr-3">Instrument</th><th className="py-1 pr-3">Broker symbol</th><th className="py-1">Instrument ID</th></tr></thead>
+                <tbody>
+                  {terminalInstruments.map((instrument) => (
+                    <tr key={instrument.instrumentId} className="border-b border-slate-100 dark:border-slate-800">
+                      <td className="py-1 pr-3 text-slate-800 dark:text-slate-100">{instrument.requestedLabel}</td>
+                      <td className="py-1 pr-3 font-mono text-slate-800 dark:text-slate-100">{instrument.brokerSymbol}</td>
+                      <td className="py-1 font-mono text-slate-500">{instrument.instrumentId}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         )}
         <p className="text-[11px] text-slate-500 dark:text-slate-400">

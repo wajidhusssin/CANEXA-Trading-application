@@ -432,6 +432,14 @@ export function markLocalDemoTerminalConnected(sessionId: string, timestampMs: n
   return true;
 }
 
+export function markLocalDemoTerminalDisconnected(sessionId: string): boolean {
+  const rec = runtime.DEMO;
+  if (!rec.sessionRef || !constantTimeEquals(sessionId, rec.sessionRef)) return false;
+  rec.status = 'CONNECTING';
+  rec.lastHeartbeatAtMs = null;
+  return true;
+}
+
 export function stopLocalDemoTerminalSession(): void {
   const rec = runtime.DEMO;
   rec.status = 'DISCONNECTED';

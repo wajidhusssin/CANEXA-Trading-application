@@ -400,12 +400,56 @@ export function verifyBridgeBearerToken(authHeader: string | undefined):
   return { ok: true };
 }
 
+export function createLocalDemoTerminalSession(): { sessionId: string } {
+  const rec = runtime.DEMO;
+  const sessionId = crypto.randomBytes(32).toString('hex');
+  rec.status = 'CONNECTING';
+  rec.maskedLogin = null;
+  rec.server = 'Exness MT5 DEMO terminal';
+  rec.authenticated = true;
+  rec.lastConnectedAt = null;
+  rec.lastAttemptAt = new Date().toISOString();
+  rec.lastGenuineTickAtMs = null;
+  rec.lastHeartbeatAtMs = null;
+  rec.balance = null;
+  rec.equity = null;
+  rec.currency = null;
+  rec.errorMessage = null;
+  rec.missingInfrastructure = [];
+  rec.sessionRef = sessionId;
+  return { sessionId };
+}
+
+export function markLocalDemoTerminalConnected(sessionId: string, timestampMs: number): boolean {
+  const rec = runtime.DEMO;
+  if (!rec.sessionRef || !constantTimeEquals(sessionId, rec.sessionRef)) return false;
+  if (!Number.isFinite(timestampMs) || timestampMs <= 0) return false;
+  rec.status = 'CONNECTED';
+  rec.authenticated = true;
+  rec.lastConnectedAt = new Date(timestampMs).toISOString();
+  rec.lastHeartbeatAtMs = timestampMs;
+  rec.errorMessage = null;
+  return true;
+}
+
+export function stopLocalDemoTerminalSession(): void {
+  const rec = runtime.DEMO;
+  rec.status = 'DISCONNECTED';
+  rec.authenticated = false;
+  rec.sessionRef = null;
+  rec.lastGenuineTickAtMs = null;
+  rec.lastHeartbeatAtMs = null;
+  rec.balance = null;
+  rec.equity = null;
+  rec.currency = null;
+}
+
 export function validateActiveBridgeSession(
   env: EnvironmentMode,
   sessionId: unknown
 ): { ok: true } | { ok: false; error: string } {
   const rec = runtime[env];
-  if (!rec.authenticated || rec.status !== 'CONNECTED' || !rec.sessionRef) {
+  if (!rec.authenticated || !['CONNECTED', 'CONNECTING'].includes(rec.status) || !rec.sessionRef) {
     return {
       ok: false,
       error: `No active authenticated ${env} Exness MT5 bridge session.`,

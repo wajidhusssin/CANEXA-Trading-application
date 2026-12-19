@@ -1034,14 +1034,6 @@ class MarketDataFeedHub extends EventEmitter {
     this.chartObservationEnabled = chartObservationEnabled;
     this.syncInstruments(instruments, gatewayConnected, chartObservationEnabled);
 
-    if (!this.oandaListenersBound) {
-      this.oandaListenersBound = true;
-      oandaClient.on('price', (evt: OandaStreamPriceEvent) => this.handleOandaPrice(evt));
-      oandaClient.on('streamRecovered', () => this.handleUpstreamRecovered('OANDA_V20'));
-      oandaClient.on('statusChanged', () => this.evaluateStaleStates());
-      oandaClient.on('heartbeatTimeout', () => this.evaluateStaleStates());
-    }
-
     if (!this.started) {
       this.started = true;
       void this.initializeProviders();

@@ -166,6 +166,8 @@ export const BrokerConnectionsView: React.FC<BrokerConnectionsViewProps> = ({
       setDemoPassword('');
       setRealPassword('');
       setShowPassword(false);
+      setTerminalSessionId(null);
+      setTerminalInstruments([]);
       setFeedback(null);
     }
   };

@@ -103,10 +103,10 @@ void SendLatestTick()
       tickKey
    );
 
+   g_lastTickSendMs = now;
    if(PostJson("/api/broker/ingest-tick", body))
    {
       g_lastTickKey = tickKey;
-      g_lastTickSendMs = now;
    }
 }
 

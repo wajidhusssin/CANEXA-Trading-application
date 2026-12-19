@@ -505,6 +505,18 @@ export const EChartsView: React.FC<EChartsViewProps> = ({
               </div>
             </div>
           )}
+          {!loading && !error && (!marketData || marketData.bars.length === 0) && (
+            <div className="absolute inset-0 z-10 flex items-center justify-center p-6 text-center pointer-events-none">
+              <div className="max-w-md rounded-xl border border-amber-700/50 bg-slate-950/90 p-5 space-y-2">
+                <div className="text-sm font-semibold text-slate-100">Waiting for Exness MT5 DEMO data</div>
+                <p className="text-xs leading-relaxed text-slate-300">
+                  The chart engine is ready, but no verified broker candles have arrived.
+                  Connect the authenticated DEMO bridge and wait for genuine ticks.
+                  No proxy or simulated prices are displayed.
+                </p>
+              </div>
+            </div>
+          )}
           <div ref={chartContainerRef} className="absolute inset-0 block" />
         </div>
       </div>

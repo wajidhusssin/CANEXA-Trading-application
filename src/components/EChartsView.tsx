@@ -342,7 +342,7 @@ export const EChartsView: React.FC<EChartsViewProps> = ({
   };
 
   useEffect(() => {
-    if (!chartContainerRef.current || !isChartReady) return;
+    if (!chartContainerRef.current) return;
     const instance = echarts.init(chartContainerRef.current, theme === 'dark' ? 'dark' : undefined);
     chartInstanceRef.current = instance;
 
@@ -505,7 +505,7 @@ export const EChartsView: React.FC<EChartsViewProps> = ({
               </div>
             </div>
           )}
-          <div ref={chartContainerRef} className={`absolute inset-0 ${isChartReady ? 'block' : 'hidden'}`} />
+          <div ref={chartContainerRef} className="absolute inset-0 block" />
         </div>
       </div>
     </div>
